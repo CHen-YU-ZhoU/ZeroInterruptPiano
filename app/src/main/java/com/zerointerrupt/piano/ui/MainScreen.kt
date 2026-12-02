@@ -3,50 +3,43 @@ package com.zerointerrupt.piano.ui
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.indication
-import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBarDefaults
+import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -58,34 +51,35 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.zerointerrupt.piano.R
 import com.zerointerrupt.piano.model.AppThemeMode
 import com.zerointerrupt.piano.model.CalibrationGrid
 import com.zerointerrupt.piano.model.CalibrationProfile
 import com.zerointerrupt.piano.model.KeyboardMode
 import com.zerointerrupt.piano.model.PianoScore
 import com.zerointerrupt.piano.model.PianoSettings
+import com.zerointerrupt.piano.model.TrashedCalibrationProfileEntry
+import com.zerointerrupt.piano.model.TrashedScoreEntry
 import com.zerointerrupt.piano.player.OverlayMode
 import com.zerointerrupt.piano.player.PlaybackSnapshot
 import com.zerointerrupt.piano.rpc.RpcConnectionProbe
+import com.zerointerrupt.piano.ui.components.AnimatedPianoTabIcon
 import com.zerointerrupt.piano.ui.tabs.CalibrationTab
 import com.zerointerrupt.piano.ui.tabs.HomeTab
+import com.zerointerrupt.piano.ui.tabs.PianoSetupWizardBottomSheet
 import com.zerointerrupt.piano.ui.tabs.ScoresTab
 import com.zerointerrupt.piano.ui.tabs.TuningTab
-import kotlinx.coroutines.flow.map
+
+private val NavPillExpandEasing = CubicBezierEasing(0.18f, 0.88f, 0.24f, 1f)
 
 enum class PianoMainTab(val label: String) {
     HOME("启动"),
@@ -98,6 +92,9 @@ data class PianoUiCallbacks(
     val onSelectScore: (String) -> Unit,
     val onDeleteScore: (String) -> Unit,
     val onImportFile: (KeyboardMode) -> Unit,
+    val onRestoreTrashedScore: (TrashedScoreEntry) -> Unit = {},
+    val onPermanentlyDeleteTrashedScore: (TrashedScoreEntry) -> Unit = {},
+    val onEmptyScoreTrash: () -> Unit = {},
     val onTogglePlayPause: () -> Unit,
     val onStopPlayback: () -> Unit,
     val onSeek: (Long) -> Unit,
@@ -105,9 +102,14 @@ data class PianoUiCallbacks(
     val onOpenCalibrationOverlay: () -> Unit,
     val onOpenManualCalibrationOverlay: () -> Unit,
     val onSelectCalibrationProfile: (String) -> Unit,
-    val onCreateCalibrationProfile: (name: String, copyCurrent: Boolean) -> Unit,
+    val onCreateCalibrationProfile: (name: String, copyCurrent: Boolean, keyboardMode: KeyboardMode) -> Unit,
     val onRenameCalibrationProfile: (profileId: String, newName: String) -> Unit,
     val onDeleteCalibrationProfile: (profileId: String) -> Unit,
+    val onRestoreTrashedCalibrationProfile: (TrashedCalibrationProfileEntry) -> Unit = {},
+    val onPermanentlyDeleteTrashedCalibrationProfile: (TrashedCalibrationProfileEntry) -> Unit = {},
+    val onEmptyCalibrationProfileTrash: () -> Unit = {},
+    val onGrantOverlay: () -> Unit = {},
+    val onGrantBatteryOpt: () -> Unit = {},
     val onTogglePlayerOverlay: () -> Unit,
     val onExportBundleJson: () -> Unit,
     val onProbeRpc: () -> Unit,
@@ -129,19 +131,24 @@ data class PianoUiCallbacks(
 @Composable
 fun MainScreen(
     scores: List<PianoScore>,
+    trashedScores: List<TrashedScoreEntry>,
     selectedScore: PianoScore?,
     settings: PianoSettings,
     calibration: CalibrationGrid,
     calibrationProfiles: List<CalibrationProfile>,
+    trashedCalibrationProfiles: List<TrashedCalibrationProfileEntry>,
     activeCalibrationProfileId: String,
     playback: PlaybackSnapshot,
     probe: RpcConnectionProbe?,
     overlayMode: OverlayMode,
     overlayPermGranted: Boolean,
+    batteryOptIgnored: Boolean,
     snackbarHostState: SnackbarHostState,
     callbacks: PianoUiCallbacks
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(PianoMainTab.HOME) }
+    var showWizardSheet by rememberSaveable { mutableStateOf(false) }
+    val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
 
     val onSelectTab: (PianoMainTab) -> Unit = { tab ->
@@ -151,79 +158,298 @@ fun MainScreen(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isWideLandscape = maxWidth > maxHeight && maxWidth >= 600.dp
+    val styledSnackbarHost: @Composable () -> Unit = {
+        SnackbarHost(hostState = snackbarHostState) { data ->
+            Snackbar(
+                snackbarData = data,
+                shape = RoundedCornerShape(14.dp),
+                containerColor = cs.inverseSurface,
+                contentColor = cs.inverseOnSurface,
+                actionColor = cs.inversePrimary
+            )
+        }
+    }
 
-        Scaffold(
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            bottomBar = {
-                if (!isWideLandscape) {
-                    PlayStyleBottomNavBar(
-                        selectedTab = selectedTab,
-                        onSelectTab = onSelectTab
-                    )
-                }
-            }
-        ) { innerPadding ->
-            if (isWideLandscape) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isWide = maxWidth >= 700.dp
+        val isLandscapeTwoColumn = maxWidth >= 600.dp && maxWidth > maxHeight
+
+        if (isWide) {
+            Scaffold(
+                containerColor = cs.background,
+                snackbarHost = styledSnackbarHost,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0)
+            ) { innerPadding ->
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
-                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                 ) {
-                    PlayStyleNavRail(
-                        selectedTab = selectedTab,
-                        onSelectTab = onSelectTab
-                    )
-                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    NavigationRail(
+                        containerColor = cs.surfaceContainer,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                    ) {
+                        Spacer(Modifier.weight(1f))
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PianoMainTab.entries.forEach { tab ->
+                                val selected = selectedTab == tab
+                                ClassicM3NavBarItem(
+                                    tab = tab,
+                                    selected = selected,
+                                    onClick = { onSelectTab(tab) },
+                                    modifier = Modifier
+                                        .width(72.dp)
+                                        .height(56.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                    }
+
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight()
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
                     ) {
                         MainTabHost(
                             selectedTab = selectedTab,
                             scores = scores,
+                            trashedScores = trashedScores,
                             selectedScore = selectedScore,
                             settings = settings,
                             calibration = calibration,
                             calibrationProfiles = calibrationProfiles,
+                            trashedCalibrationProfiles = trashedCalibrationProfiles,
                             activeCalibrationProfileId = activeCalibrationProfileId,
                             playback = playback,
                             probe = probe,
                             overlayMode = overlayMode,
                             overlayPermGranted = overlayPermGranted,
-                            isLandscape = true,
-                            onNavigateToTuning = { onSelectTab(PianoMainTab.TUNING) },
+                            batteryOptIgnored = batteryOptIgnored,
+                            isLandscape = isLandscapeTwoColumn,
+                            onOpenSetupWizard = { showWizardSheet = true },
                             callbacks = callbacks
                         )
                     }
                 }
-            } else {
+            }
+        } else {
+            Scaffold(
+                containerColor = cs.background,
+                snackbarHost = styledSnackbarHost,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                bottomBar = {
+                    ClassicM3NavigationBar(
+                        currentTab = selectedTab,
+                        onSelectTab = onSelectTab
+                    )
+                }
+            ) { innerPadding ->
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
+                        .padding(
+                            top = innerPadding.calculateTopPadding(),
+                            bottom = innerPadding.calculateBottomPadding()
+                        )
+                        .statusBarsPadding()
                 ) {
                     MainTabHost(
                         selectedTab = selectedTab,
                         scores = scores,
+                        trashedScores = trashedScores,
                         selectedScore = selectedScore,
                         settings = settings,
                         calibration = calibration,
                         calibrationProfiles = calibrationProfiles,
+                        trashedCalibrationProfiles = trashedCalibrationProfiles,
                         activeCalibrationProfileId = activeCalibrationProfileId,
                         playback = playback,
                         probe = probe,
                         overlayMode = overlayMode,
                         overlayPermGranted = overlayPermGranted,
-                        isLandscape = false,
-                        onNavigateToTuning = { onSelectTab(PianoMainTab.TUNING) },
+                        batteryOptIgnored = batteryOptIgnored,
+                        isLandscape = isLandscapeTwoColumn,
+                        onOpenSetupWizard = { showWizardSheet = true },
                         callbacks = callbacks
                     )
                 }
             }
+        }
+    }
+
+    if (showWizardSheet) {
+        PianoSetupWizardBottomSheet(
+            settings = settings,
+            probe = probe,
+            overlayPermGranted = overlayPermGranted,
+            batteryOptIgnored = batteryOptIgnored,
+            callbacks = callbacks,
+            onDismiss = { showWizardSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun ClassicM3NavigationBar(
+    currentTab: PianoMainTab,
+    onSelectTab: (PianoMainTab) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        color = cs.surfaceContainer,
+        tonalElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(NavigationBarDefaults.windowInsets)
+                .height(62.dp)
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PianoMainTab.entries.forEach { tab ->
+                val selected = tab == currentTab
+                ClassicM3NavBarItem(
+                    tab = tab,
+                    selected = selected,
+                    onClick = { onSelectTab(tab) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClassicM3NavBarItem(
+    tab: PianoMainTab,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
+
+    val indicatorProgress by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = 420,
+            easing = NavPillExpandEasing
+        ),
+        label = "navIndicatorProgress_${tab.name}"
+    )
+
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.92f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessHigh
+        ),
+        label = "navPressScale_${tab.name}"
+    )
+
+    val selectBounce = remember { Animatable(1f) }
+    var wasSelected by remember { mutableStateOf(selected) }
+    LaunchedEffect(selected) {
+        if (selected && !wasSelected) {
+            selectBounce.snapTo(0.92f)
+            selectBounce.animateTo(
+                targetValue = 1.06f,
+                animationSpec = tween(durationMillis = 100, easing = FastOutSlowInEasing)
+            )
+            selectBounce.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.56f,
+                    stiffness = 460f
+                )
+            )
+        } else if (!selected) {
+            selectBounce.snapTo(1f)
+        }
+        wasSelected = selected
+    }
+
+    val iconColor by animateColorAsState(
+        targetValue = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
+        animationSpec = tween(durationMillis = 240),
+        label = "navIconColor_${tab.name}"
+    )
+    val labelColor by animateColorAsState(
+        targetValue = if (selected) cs.onSurface else cs.onSurfaceVariant,
+        animationSpec = tween(durationMillis = 240),
+        label = "navLabelColor_${tab.name}"
+    )
+    val indicatorColor = cs.secondaryContainer
+
+    Box(
+        modifier = modifier
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(56.dp)
+                    .height(30.dp)
+                    .clip(CircleShape)
+                    .drawBehind {
+                        val p = indicatorProgress
+                        if (p > 0.005f) {
+                            val pillW = size.width * (0.20f + 0.80f * p)
+                            val pillH = size.height
+                            val left = (size.width - pillW) * 0.5f
+                            val cornerR = pillH * 0.5f
+                            val pillAlpha = (p * 1.8f).coerceIn(0f, 1f)
+                            drawRoundRect(
+                                color = indicatorColor.copy(alpha = indicatorColor.alpha * pillAlpha),
+                                topLeft = Offset(left, 0f),
+                                size = Size(pillW, pillH),
+                                cornerRadius = CornerRadius(cornerR, cornerR)
+                            )
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier.graphicsLayer {
+                        val s = pressScale * selectBounce.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                ) {
+                    CompositionLocalProvider(LocalContentColor provides iconColor) {
+                        AnimatedPianoTabIcon(tab = tab, selected = selected, sizeDp = 21)
+                    }
+                }
+            }
+            Text(
+                text = tab.label,
+                fontSize = 11.5.sp,
+                lineHeight = 14.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = labelColor,
+                maxLines = 1
+            )
         }
     }
 }
@@ -232,17 +458,20 @@ fun MainScreen(
 private fun MainTabHost(
     selectedTab: PianoMainTab,
     scores: List<PianoScore>,
+    trashedScores: List<TrashedScoreEntry>,
     selectedScore: PianoScore?,
     settings: PianoSettings,
     calibration: CalibrationGrid,
     calibrationProfiles: List<CalibrationProfile>,
+    trashedCalibrationProfiles: List<TrashedCalibrationProfileEntry>,
     activeCalibrationProfileId: String,
     playback: PlaybackSnapshot,
     probe: RpcConnectionProbe?,
     overlayMode: OverlayMode,
     overlayPermGranted: Boolean,
+    batteryOptIgnored: Boolean,
     isLandscape: Boolean,
-    onNavigateToTuning: () -> Unit,
+    onOpenSetupWizard: () -> Unit,
     callbacks: PianoUiCallbacks
 ) {
     Crossfade(
@@ -256,14 +485,16 @@ private fun MainTabHost(
                 hasToken = settings.rpcToken.isNotBlank(),
                 overlayMode = overlayMode,
                 overlayPermGranted = overlayPermGranted,
+                batteryOptIgnored = batteryOptIgnored,
                 playback = playback,
                 probe = probe,
-                onNavigateToTuning = onNavigateToTuning,
+                onOpenSetupWizard = onOpenSetupWizard,
                 callbacks = callbacks,
                 modifier = Modifier.fillMaxSize()
             )
             PianoMainTab.SCORES -> ScoresTab(
                 scores = scores,
+                trashedScores = trashedScores,
                 selectedScore = selectedScore,
                 settings = settings,
                 playback = playback,
@@ -275,6 +506,7 @@ private fun MainTabHost(
                 keyboardMode = settings.keyboardMode,
                 calibration = calibration,
                 profiles = calibrationProfiles,
+                trashedProfiles = trashedCalibrationProfiles,
                 activeProfileId = activeCalibrationProfileId,
                 isLandscape = isLandscape,
                 callbacks = callbacks,
@@ -286,294 +518,6 @@ private fun MainTabHost(
                 isLandscape = isLandscape,
                 callbacks = callbacks,
                 modifier = Modifier.fillMaxSize()
-            )
-        }
-    }
-}
-
-@Composable
-private fun PianoTabIcon(
-    tab: PianoMainTab,
-    selected: Boolean,
-    size: Dp
-) {
-    when (tab) {
-        PianoMainTab.HOME -> Icon(
-            imageVector = if (selected) Icons.Rounded.Home else Icons.Outlined.Home,
-            contentDescription = tab.label,
-            modifier = Modifier.size(size)
-        )
-        PianoMainTab.SCORES -> Icon(
-            painter = painterResource(
-                if (selected) R.drawable.ic_scores else R.drawable.ic_scores_outlined
-            ),
-            contentDescription = tab.label,
-            modifier = Modifier.size(size)
-        )
-        PianoMainTab.CALIBRATION -> Icon(
-            painter = painterResource(
-                if (selected) R.drawable.ic_calibrate else R.drawable.ic_calibrate_outlined
-            ),
-            contentDescription = tab.label,
-            modifier = Modifier.size(size)
-        )
-        PianoMainTab.TUNING -> Icon(
-            painter = painterResource(
-                if (selected) R.drawable.ic_tune else R.drawable.ic_tune_outlined
-            ),
-            contentDescription = tab.label,
-            modifier = Modifier.size(size)
-        )
-    }
-}
-
-private class NavBoundsState(
-    var outerPos: Offset = Offset.Zero,
-    var pillPos: Offset = Offset.Zero,
-    var pillSize: IntSize = IntSize.Zero
-)
-
-/**
- * Maps press coordinates from the full navigation tab touch target into the icon indicator pill
- * bounds, matching Material 3 / Google Play Store's strictly pill-bounded ripple behavior.
- */
-private class MappedInteractionSource(
-    underlyingInteractionSource: InteractionSource,
-    private val deltaProvider: () -> Offset,
-    private val targetSizeProvider: () -> IntSize
-) : InteractionSource {
-
-    private val mappedPresses = mutableMapOf<PressInteraction.Press, PressInteraction.Press>()
-
-    override val interactions = underlyingInteractionSource.interactions.map { interaction ->
-        when (interaction) {
-            is PressInteraction.Press -> {
-                val mapped = mapPress(interaction)
-                mappedPresses[interaction] = mapped
-                mapped
-            }
-            is PressInteraction.Cancel -> {
-                val mapped = mappedPresses.remove(interaction.press)
-                if (mapped != null) PressInteraction.Cancel(mapped) else interaction
-            }
-            is PressInteraction.Release -> {
-                val mapped = mappedPresses.remove(interaction.press)
-                if (mapped != null) PressInteraction.Release(mapped) else interaction
-            }
-            else -> interaction
-        }
-    }
-
-    private fun mapPress(press: PressInteraction.Press): PressInteraction.Press {
-        val delta = deltaProvider()
-        val size = targetSizeProvider()
-        val rawX = press.pressPosition.x - delta.x
-        val rawY = press.pressPosition.y - delta.y
-        val clampedX = if (size.width > 0) rawX.coerceIn(0f, size.width.toFloat()) else rawX
-        val clampedY = if (size.height > 0) rawY.coerceIn(0f, size.height.toFloat()) else rawY
-        return PressInteraction.Press(Offset(clampedX, clampedY))
-    }
-}
-
-@Composable
-private fun PlayStyleBottomNavBar(
-    selectedTab: PianoMainTab,
-    onSelectTab: (PianoMainTab) -> Unit
-) {
-    val cs = MaterialTheme.colorScheme
-    Surface(
-        color = cs.surfaceContainer,
-        tonalElevation = 2.dp
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = cs.outlineVariant.copy(alpha = 0.4f)
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .height(62.dp)
-                    .padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                PianoMainTab.entries.forEach { tab ->
-                    PlayStyleNavItem(
-                        tab = tab,
-                        selected = selectedTab == tab,
-                        indicatorWidth = 56.dp,
-                        indicatorHeight = 30.dp,
-                        iconSize = 21.dp,
-                        iconLabelGap = 3.dp,
-                        onClick = { onSelectTab(tab) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PlayStyleNavRail(
-    selectedTab: PianoMainTab,
-    onSelectTab: (PianoMainTab) -> Unit
-) {
-    val cs = MaterialTheme.colorScheme
-    Surface(
-        color = cs.surfaceContainerLow,
-        modifier = Modifier
-            .width(78.dp)
-            .fillMaxHeight()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 6.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)
-        ) {
-            PianoMainTab.entries.forEach { tab ->
-                PlayStyleNavItem(
-                    tab = tab,
-                    selected = selectedTab == tab,
-                    indicatorWidth = 56.dp,
-                    indicatorHeight = 30.dp,
-                    iconSize = 21.dp,
-                    iconLabelGap = 4.dp,
-                    onClick = { onSelectTab(tab) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PlayStyleNavItem(
-    tab: PianoMainTab,
-    selected: Boolean,
-    indicatorWidth: Dp,
-    indicatorHeight: Dp,
-    iconSize: Dp,
-    iconLabelGap: Dp,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val cs = MaterialTheme.colorScheme
-    val interactionSource = remember { MutableInteractionSource() }
-    val bounds = remember { NavBoundsState() }
-    val mappedInteractionSource = remember(interactionSource) {
-        MappedInteractionSource(
-            underlyingInteractionSource = interactionSource,
-            deltaProvider = { bounds.pillPos - bounds.outerPos },
-            targetSizeProvider = { bounds.pillSize }
-        )
-    }
-
-    val indicatorProgress by animateFloatAsState(
-        targetValue = if (selected) 1f else 0f,
-        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
-        label = "navIndicatorProgress_${tab.name}"
-    )
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.92f else 1f,
-        animationSpec = tween(durationMillis = 90),
-        label = "navPressScale_${tab.name}"
-    )
-
-    val selectionBounce = remember { Animatable(1f) }
-    var prevSelected by remember { mutableStateOf(selected) }
-    LaunchedEffect(selected) {
-        if (selected && !prevSelected) {
-            selectionBounce.snapTo(0.86f)
-            selectionBounce.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.52f,
-                    stiffness = 520f
-                )
-            )
-        }
-        prevSelected = selected
-    }
-
-    val iconTint by animateColorAsState(
-        targetValue = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
-        animationSpec = tween(durationMillis = 220),
-        label = "navIconTint_${tab.name}"
-    )
-    val labelColor by animateColorAsState(
-        targetValue = if (selected) cs.onSurface else cs.onSurfaceVariant,
-        animationSpec = tween(durationMillis = 220),
-        label = "navLabelColor_${tab.name}"
-    )
-
-    Box(
-        modifier = modifier
-            .onGloballyPositioned { bounds.outerPos = it.positionInRoot() }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Tab,
-                onClick = onClick
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(iconLabelGap)
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(indicatorWidth)
-                    .height(indicatorHeight)
-                    .onGloballyPositioned {
-                        bounds.pillPos = it.positionInRoot()
-                        bounds.pillSize = it.size
-                    }
-                    .clip(CircleShape)
-                    .indication(mappedInteractionSource, ripple(bounded = true)),
-                contentAlignment = Alignment.Center
-            ) {
-                if (indicatorProgress > 0.001f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = (0.28f + 0.72f * indicatorProgress).coerceIn(0f, 1f)
-                                alpha = (indicatorProgress * 1.8f).coerceIn(0f, 1f)
-                            }
-                            .clip(CircleShape)
-                            .background(cs.secondaryContainer)
-                    )
-                }
-                Box(
-                    modifier = Modifier.graphicsLayer {
-                        val s = pressScale * selectionBounce.value
-                        scaleX = s
-                        scaleY = s
-                    }
-                ) {
-                    CompositionLocalProvider(LocalContentColor provides iconTint) {
-                        PianoTabIcon(tab = tab, selected = selected, size = iconSize)
-                    }
-                }
-            }
-            Text(
-                text = tab.label,
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 11.5.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = labelColor,
-                maxLines = 1
             )
         }
     }

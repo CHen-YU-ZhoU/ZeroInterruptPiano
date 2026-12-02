@@ -17,6 +17,8 @@ import com.zerointerrupt.piano.model.PianoConfigStore
 import com.zerointerrupt.piano.model.PianoNoteEvent
 import com.zerointerrupt.piano.model.PianoScore
 import com.zerointerrupt.piano.model.PianoSettings
+import com.zerointerrupt.piano.model.TrashedCalibrationProfileEntry
+import com.zerointerrupt.piano.model.TrashedScoreEntry
 import com.zerointerrupt.piano.rpc.RpcClient
 import com.zerointerrupt.piano.rpc.RpcConnectionProbe
 import com.zerointerrupt.piano.rpc.RpcTapCmd
@@ -58,6 +60,18 @@ data class PlaybackSnapshot(
     val message: String = ""
 )
 
+data class DeletedScoreRecord(
+    val score: PianoScore,
+    val mode: KeyboardMode,
+    val wasSelected: Boolean
+)
+
+data class DeletedCalibrationProfileRecord(
+    val profile: CalibrationProfile,
+    val index: Int,
+    val wasActive: Boolean
+)
+
 object PianoPlayerEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val rpcClient = RpcClient()
@@ -84,6 +98,13 @@ object PianoPlayerEngine {
 
     private val _activeCalibrationProfileId = MutableStateFlow(CalibrationProfile.DEFAULT_PROFILE_ID)
     val activeCalibrationProfileId: StateFlow<String> = _activeCalibrationProfileId.asStateFlow()
+
+    private val _trashedScores = MutableStateFlow<List<TrashedScoreEntry>>(emptyList())
+    val trashedScores: StateFlow<List<TrashedScoreEntry>> = _trashedScores.asStateFlow()
+
+    private val _trashedCalibrationProfiles = MutableStateFlow<List<TrashedCalibrationProfileEntry>>(emptyList())
+    val trashedCalibrationProfiles: StateFlow<List<TrashedCalibrationProfileEntry>> =
+        _trashedCalibrationProfiles.asStateFlow()
 
     fun currentCalibrationProfile(): CalibrationProfile {
         val id = _activeCalibrationProfileId.value
@@ -122,10 +143,18 @@ object PianoPlayerEngine {
         _activeCalibrationProfileId.value = activeProfile.id
         _calibration.value = activeProfile.grid.clamped()
         _scores.value = loadedScores
+        _trashedScores.value = PianoConfigStore.loadTrashedScores(appContext)
+        _trashedCalibrationProfiles.value = PianoConfigStore.loadTrashedCalibrationProfiles(appContext)
 
         val match = loadedScores.firstOrNull { it.id == loadedSettings.selectedScoreId }
             ?: loadedScores.firstOrNull()
         selectScoreInternal(match)
+    }
+
+    fun purgeExpiredTrash() {
+        if (!::appContext.isInitialized) return
+        _trashedScores.value = PianoConfigStore.loadTrashedScores(appContext)
+        _trashedCalibrationProfiles.value = PianoConfigStore.loadTrashedCalibrationProfiles(appContext)
     }
 
     fun selectScore(scoreId: String) {
@@ -258,9 +287,34 @@ object PianoPlayerEngine {
         )
     }
 
-    fun renameCalibrationProfile(profileId: String, newName: String) {
+    fun undoCreateCalibrationProfile(
+        createdProfileId: String,
+        previousActiveId: String,
+        previousKeyboardMode: KeyboardMode
+    ) {
+        val current = _calibrationProfiles.value
+        val remaining = current.filterNot { it.id == createdProfileId }
+        if (remaining.isEmpty()) return
+        val restoredActive = remaining.firstOrNull { it.id == previousActiveId } ?: remaining.first()
+        _calibrationProfiles.value = remaining
+        _activeCalibrationProfileId.value = restoredActive.id
+        _calibration.value = restoredActive.grid.clamped()
+        if (::appContext.isInitialized) {
+            PianoConfigStore.saveCalibrationProfiles(appContext, remaining)
+            PianoConfigStore.saveActiveCalibrationProfileId(appContext, restoredActive.id)
+            PianoConfigStore.saveCalibration(appContext, restoredActive.grid)
+        }
+        if (_settings.value.keyboardMode != previousKeyboardMode) {
+            setKeyboardMode(previousKeyboardMode)
+        }
+    }
+
+    fun renameCalibrationProfile(profileId: String, newName: String): String? {
         val cleanName = newName.trim().take(24)
-        if (cleanName.isBlank()) return
+        if (cleanName.isBlank()) return null
+        val target = _calibrationProfiles.value.firstOrNull { it.id == profileId } ?: return null
+        val oldName = target.name
+        if (oldName == cleanName) return null
         val updated = _calibrationProfiles.value.map {
             if (it.id == profileId) it.copy(name = cleanName, updatedAtMs = System.currentTimeMillis()) else it
         }
@@ -268,16 +322,20 @@ object PianoPlayerEngine {
         if (::appContext.isInitialized) {
             PianoConfigStore.saveCalibrationProfiles(appContext, updated)
         }
+        return oldName
     }
 
-    fun deleteCalibrationProfile(profileId: String): Boolean {
+    fun deleteCalibrationProfile(profileId: String): DeletedCalibrationProfileRecord? {
         val list = _calibrationProfiles.value
-        if (list.size <= 1) return false
+        if (list.size <= 1) return null
+        val idx = list.indexOfFirst { it.id == profileId }
+        if (idx < 0) return null
+        val removed = list[idx]
+        val wasActive = _activeCalibrationProfileId.value == profileId
         val remaining = list.filterNot { it.id == profileId }
-        if (remaining.size == list.size) return false
         _calibrationProfiles.value = remaining
-        val nextActive = if (_activeCalibrationProfileId.value == profileId) {
-            remaining.first()
+        val nextActive = if (wasActive) {
+            remaining[idx.coerceAtMost(remaining.lastIndex)]
         } else {
             remaining.firstOrNull { it.id == _activeCalibrationProfileId.value } ?: remaining.first()
         }
@@ -287,18 +345,137 @@ object PianoPlayerEngine {
             PianoConfigStore.saveCalibrationProfiles(appContext, remaining)
             PianoConfigStore.saveActiveCalibrationProfileId(appContext, nextActive.id)
             PianoConfigStore.saveCalibration(appContext, nextActive.grid)
+            val trashEntry = TrashedCalibrationProfileEntry(
+                profile = removed,
+                deletedAtMs = System.currentTimeMillis()
+            )
+            val updatedTrash = listOf(trashEntry) +
+                PianoConfigStore.loadTrashedCalibrationProfiles(appContext)
+                    .filterNot { it.profile.id == removed.id }
+            PianoConfigStore.saveTrashedCalibrationProfiles(appContext, updatedTrash)
+            _trashedCalibrationProfiles.value = updatedTrash
         }
+        return DeletedCalibrationProfileRecord(removed, idx, wasActive)
+    }
+
+    fun restoreDeletedCalibrationProfile(record: DeletedCalibrationProfileRecord) {
+        val current = _calibrationProfiles.value.toMutableList()
+        if (current.none { it.id == record.profile.id }) {
+            val insertIdx = record.index.coerceIn(0, current.size)
+            current.add(insertIdx, record.profile)
+            _calibrationProfiles.value = current
+        }
+        if (record.wasActive) {
+            _activeCalibrationProfileId.value = record.profile.id
+            _calibration.value = record.profile.grid.clamped()
+        }
+        if (::appContext.isInitialized) {
+            PianoConfigStore.saveCalibrationProfiles(appContext, _calibrationProfiles.value)
+            if (record.wasActive) {
+                PianoConfigStore.saveActiveCalibrationProfileId(appContext, record.profile.id)
+                PianoConfigStore.saveCalibration(appContext, record.profile.grid)
+            }
+            val updatedTrash = _trashedCalibrationProfiles.value.filterNot { it.profile.id == record.profile.id }
+            PianoConfigStore.saveTrashedCalibrationProfiles(appContext, updatedTrash)
+            _trashedCalibrationProfiles.value = updatedTrash
+        }
+    }
+
+    fun restoreCalibrationProfileFromTrash(entry: TrashedCalibrationProfileEntry): Boolean {
+        if (!::appContext.isInitialized) return false
+        val current = _calibrationProfiles.value.toMutableList()
+        if (current.none { it.id == entry.profile.id }) {
+            current.add(entry.profile)
+            _calibrationProfiles.value = current
+            PianoConfigStore.saveCalibrationProfiles(appContext, current)
+        }
+        val updatedTrash = _trashedCalibrationProfiles.value.filterNot { it.profile.id == entry.profile.id }
+        PianoConfigStore.saveTrashedCalibrationProfiles(appContext, updatedTrash)
+        _trashedCalibrationProfiles.value = updatedTrash
         return true
     }
 
-    fun resetCalibration() {
+    fun undoRestoreCalibrationProfileFromTrash(entry: TrashedCalibrationProfileEntry) {
+        if (!::appContext.isInitialized) return
+        val list = _calibrationProfiles.value
+        if (list.size > 1) {
+            val remaining = list.filterNot { it.id == entry.profile.id }
+            _calibrationProfiles.value = remaining
+            if (_activeCalibrationProfileId.value == entry.profile.id) {
+                val fallback = remaining.first()
+                _activeCalibrationProfileId.value = fallback.id
+                _calibration.value = fallback.grid.clamped()
+                PianoConfigStore.saveActiveCalibrationProfileId(appContext, fallback.id)
+                PianoConfigStore.saveCalibration(appContext, fallback.grid)
+            }
+            PianoConfigStore.saveCalibrationProfiles(appContext, remaining)
+        }
+        val updatedTrash = (listOf(entry) + _trashedCalibrationProfiles.value.filterNot { it.profile.id == entry.profile.id })
+            .sortedByDescending { it.deletedAtMs }
+        PianoConfigStore.saveTrashedCalibrationProfiles(appContext, updatedTrash)
+        _trashedCalibrationProfiles.value = updatedTrash
+    }
+
+    fun permanentlyDeleteTrashedCalibrationProfile(entry: TrashedCalibrationProfileEntry) {
+        if (!::appContext.isInitialized) return
+        val updatedTrash = _trashedCalibrationProfiles.value.filterNot { it.profile.id == entry.profile.id }
+        PianoConfigStore.saveTrashedCalibrationProfiles(appContext, updatedTrash)
+        _trashedCalibrationProfiles.value = updatedTrash
+    }
+
+    fun reinsertTrashedCalibrationProfile(entry: TrashedCalibrationProfileEntry) {
+        if (!::appContext.isInitialized) return
+        val updatedTrash = (listOf(entry) + _trashedCalibrationProfiles.value.filterNot { it.profile.id == entry.profile.id })
+            .sortedByDescending { it.deletedAtMs }
+        PianoConfigStore.saveTrashedCalibrationProfiles(appContext, updatedTrash)
+        _trashedCalibrationProfiles.value = updatedTrash
+    }
+
+    fun emptyCalibrationProfileTrash(): List<TrashedCalibrationProfileEntry> {
+        val snapshot = _trashedCalibrationProfiles.value
+        if (!::appContext.isInitialized || snapshot.isEmpty()) return emptyList()
+        PianoConfigStore.saveTrashedCalibrationProfiles(appContext, emptyList())
+        _trashedCalibrationProfiles.value = emptyList()
+        return snapshot
+    }
+
+    fun restoreCalibrationProfileTrashSnapshot(snapshot: List<TrashedCalibrationProfileEntry>) {
+        if (!::appContext.isInitialized || snapshot.isEmpty()) return
+        val merged = (snapshot + _trashedCalibrationProfiles.value)
+            .distinctBy { it.profile.id }
+            .sortedByDescending { it.deletedAtMs }
+        PianoConfigStore.saveTrashedCalibrationProfiles(appContext, merged)
+        _trashedCalibrationProfiles.value = merged
+    }
+
+    fun resetCalibration(): CalibrationProfile {
         val active = currentCalibrationProfile()
         saveCalibrationProfile(
             grid = CalibrationGrid(),
             name = active.name,
             saveAsNew = false,
-            keyboardMode = _settings.value.keyboardMode
+            keyboardMode = active.keyboardMode
         )
+        return active
+    }
+
+    fun restoreCalibrationProfileSnapshot(snapshot: CalibrationProfile) {
+        val current = _calibrationProfiles.value
+        val updated = if (current.any { it.id == snapshot.id }) {
+            current.map { if (it.id == snapshot.id) snapshot else it }
+        } else {
+            current + snapshot
+        }
+        _calibrationProfiles.value = updated
+        if (_activeCalibrationProfileId.value == snapshot.id) {
+            _calibration.value = snapshot.grid.clamped()
+        }
+        if (::appContext.isInitialized) {
+            PianoConfigStore.saveCalibrationProfiles(appContext, updated)
+            if (_activeCalibrationProfileId.value == snapshot.id) {
+                PianoConfigStore.saveCalibration(appContext, snapshot.grid)
+            }
+        }
     }
 
     fun setOverlayMode(mode: OverlayMode) {
@@ -355,18 +532,166 @@ object PianoPlayerEngine {
         }
     }
 
-    fun deleteImportedScore(scoreId: String) {
+    fun undoImportScore(
+        scoreId: String,
+        importedMode: KeyboardMode,
+        previousMode: KeyboardMode,
+        previousSelectedScoreId: String?
+    ) {
+        if (!::appContext.isInitialized) return
+        PianoConfigStore.deleteImportedScore(appContext, scoreId, importedMode)
+        if (_settings.value.keyboardMode != previousMode) {
+            updateSettings { it.copy(keyboardMode = previousMode) }
+        }
+        val reloaded = PianoConfigStore.loadAllScores(appContext, _settings.value.keyboardMode)
+        _scores.value = reloaded
+        val fallback = previousSelectedScoreId?.let { id -> reloaded.firstOrNull { it.id == id } }
+            ?: reloaded.firstOrNull()
+        stop()
+        selectScoreInternal(fallback)
+        if (fallback != null) {
+            updateSettings { it.copy(selectedScoreId = fallback.id) }
+        }
+    }
+
+    fun deleteScore(scoreId: String): DeletedScoreRecord? {
         val currentMode = _settings.value.keyboardMode
-        if (!PianoConfigStore.deleteImportedScore(appContext, scoreId, currentMode)) return
+        val target = _scores.value.firstOrNull { it.id == scoreId } ?: return null
+        val wasSelected = _selectedScore.value?.id == scoreId
+        if (target.isBuiltIn) {
+            PianoConfigStore.hideBuiltInScore(appContext, scoreId, currentMode)
+        } else {
+            if (!PianoConfigStore.deleteImportedScore(appContext, scoreId, currentMode)) return null
+        }
+        val trashEntry = TrashedScoreEntry(
+            score = target,
+            mode = currentMode,
+            deletedAtMs = System.currentTimeMillis(),
+            wasBuiltIn = target.isBuiltIn
+        )
+        PianoConfigStore.saveTrashedScore(appContext, trashEntry)
+        _trashedScores.value = PianoConfigStore.loadTrashedScores(appContext)
         val updated = PianoConfigStore.loadAllScores(appContext, currentMode)
         _scores.value = updated
-        if (_selectedScore.value?.id == scoreId) {
+        if (wasSelected) {
             stop()
             val fallback = updated.firstOrNull()
             selectScoreInternal(fallback)
             if (fallback != null) {
                 updateSettings { it.copy(selectedScoreId = fallback.id) }
             }
+        }
+        return DeletedScoreRecord(target, currentMode, wasSelected)
+    }
+
+    fun restoreDeletedScore(record: DeletedScoreRecord) {
+        if (!::appContext.isInitialized) return
+        if (record.score.isBuiltIn) {
+            PianoConfigStore.unhideBuiltInScore(appContext, record.score.id, record.mode)
+        } else {
+            PianoConfigStore.saveImportedScore(appContext, record.score, record.mode)
+        }
+        PianoConfigStore.removeTrashedScore(appContext, record.score.id, record.mode)
+        _trashedScores.value = PianoConfigStore.loadTrashedScores(appContext)
+        val currentMode = _settings.value.keyboardMode
+        if (currentMode == record.mode) {
+            val updated = PianoConfigStore.loadAllScores(appContext, currentMode)
+            _scores.value = updated
+            if (record.wasSelected || _selectedScore.value == null) {
+                val restored = updated.firstOrNull { it.id == record.score.id } ?: return
+                stop()
+                selectScoreInternal(restored)
+                updateSettings { it.copy(selectedScoreId = restored.id) }
+            }
+        }
+    }
+
+    fun restoreScoreFromTrash(entry: TrashedScoreEntry) {
+        if (!::appContext.isInitialized) return
+        if (entry.wasBuiltIn) {
+            PianoConfigStore.unhideBuiltInScore(appContext, entry.score.id, entry.mode)
+        } else {
+            PianoConfigStore.saveImportedScore(appContext, entry.score, entry.mode)
+        }
+        PianoConfigStore.removeTrashedScore(appContext, entry.score.id, entry.mode)
+        _trashedScores.value = PianoConfigStore.loadTrashedScores(appContext)
+        val currentMode = _settings.value.keyboardMode
+        if (currentMode == entry.mode) {
+            val updated = PianoConfigStore.loadAllScores(appContext, currentMode)
+            _scores.value = updated
+            if (_selectedScore.value == null && updated.isNotEmpty()) {
+                val restored = updated.firstOrNull { it.id == entry.score.id } ?: updated.first()
+                selectScoreInternal(restored)
+                updateSettings { it.copy(selectedScoreId = restored.id) }
+            }
+        }
+    }
+
+    fun undoRestoreScoreFromTrash(entry: TrashedScoreEntry) {
+        if (!::appContext.isInitialized) return
+        val wasSelected = _selectedScore.value?.id == entry.score.id && _settings.value.keyboardMode == entry.mode
+        if (entry.wasBuiltIn) {
+            PianoConfigStore.hideBuiltInScore(appContext, entry.score.id, entry.mode)
+        } else {
+            PianoConfigStore.deleteImportedScore(appContext, entry.score.id, entry.mode)
+        }
+        PianoConfigStore.saveTrashedScore(appContext, entry)
+        _trashedScores.value = PianoConfigStore.loadTrashedScores(appContext)
+        if (_settings.value.keyboardMode == entry.mode) {
+            val updated = PianoConfigStore.loadAllScores(appContext, entry.mode)
+            _scores.value = updated
+            if (wasSelected) {
+                stop()
+                val fallback = updated.firstOrNull()
+                selectScoreInternal(fallback)
+                if (fallback != null) {
+                    updateSettings { it.copy(selectedScoreId = fallback.id) }
+                }
+            }
+        }
+    }
+
+    fun permanentlyDeleteTrashedScore(entry: TrashedScoreEntry) {
+        if (!::appContext.isInitialized) return
+        PianoConfigStore.removeTrashedScore(appContext, entry.score.id, entry.mode)
+        _trashedScores.value = PianoConfigStore.loadTrashedScores(appContext)
+    }
+
+    fun reinsertTrashedScore(entry: TrashedScoreEntry) {
+        if (!::appContext.isInitialized) return
+        PianoConfigStore.saveTrashedScore(appContext, entry)
+        _trashedScores.value = PianoConfigStore.loadTrashedScores(appContext)
+    }
+
+    fun emptyScoreTrash(): List<TrashedScoreEntry> {
+        if (!::appContext.isInitialized) return emptyList()
+        val snapshot = _trashedScores.value
+        if (snapshot.isEmpty()) return emptyList()
+        PianoConfigStore.clearTrashedScores(appContext)
+        _trashedScores.value = emptyList()
+        return snapshot
+    }
+
+    fun restoreScoreTrashSnapshot(snapshot: List<TrashedScoreEntry>) {
+        if (!::appContext.isInitialized || snapshot.isEmpty()) return
+        val merged = (snapshot + _trashedScores.value)
+            .distinctBy { it.storageKey }
+            .sortedByDescending { it.deletedAtMs }
+        PianoConfigStore.replaceTrashedScores(appContext, merged)
+        _trashedScores.value = PianoConfigStore.loadTrashedScores(appContext)
+    }
+
+    fun deleteImportedScore(scoreId: String): DeletedScoreRecord? = deleteScore(scoreId)
+
+    fun restoreBuiltInScores() {
+        if (!::appContext.isInitialized) return
+        val currentMode = _settings.value.keyboardMode
+        PianoConfigStore.restoreHiddenBuiltInScores(appContext, currentMode)
+        val updated = PianoConfigStore.loadAllScores(appContext, currentMode)
+        _scores.value = updated
+        if (_selectedScore.value == null && updated.isNotEmpty()) {
+            selectScoreInternal(updated.first())
+            updateSettings { it.copy(selectedScoreId = updated.first().id) }
         }
     }
 

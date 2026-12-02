@@ -425,3 +425,80 @@ data class PianoSettings(
         const val DEFAULT_SCORE_ID = "canon_in_d_full"
     }
 }
+
+const val RECYCLE_BIN_RETENTION_DAYS = 7L
+const val RECYCLE_BIN_RETENTION_MS = RECYCLE_BIN_RETENTION_DAYS * 24L * 60L * 60L * 1000L
+
+fun formatRecycleRemainingLabel(deletedAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+    val remainMs = (deletedAtMs + RECYCLE_BIN_RETENTION_MS - nowMs).coerceAtLeast(0L)
+    val dayMs = 24L * 60L * 60L * 1000L
+    val hourMs = 60L * 60L * 1000L
+    return when {
+        remainMs >= dayMs -> "剩余 ${((remainMs + dayMs - 1L) / dayMs).coerceIn(1L, RECYCLE_BIN_RETENTION_DAYS)} 天"
+        remainMs >= hourMs -> "剩余 ${(remainMs / hourMs).coerceAtLeast(1L)} 小时"
+        else -> "即将清理"
+    }
+}
+
+data class TrashedScoreEntry(
+    val score: PianoScore,
+    val mode: KeyboardMode,
+    val deletedAtMs: Long,
+    val wasBuiltIn: Boolean
+) {
+    val storageKey: String get() = "${mode.name}_${score.id}"
+
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+        nowMs - deletedAtMs >= RECYCLE_BIN_RETENTION_MS
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("mode", mode.name)
+        put("deletedAtMs", deletedAtMs)
+        put("wasBuiltIn", wasBuiltIn)
+        put("score", score.toJson())
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject?): TrashedScoreEntry? {
+            if (obj == null) return null
+            val mode = KeyboardMode.fromStorageName(obj.optString("mode", KeyboardMode.KEYS_21.name))
+            val deletedAtMs = obj.optLong("deletedAtMs", 0L)
+            if (deletedAtMs <= 0L) return null
+            val wasBuiltIn = obj.optBoolean("wasBuiltIn", false)
+            val scoreObj = obj.optJSONObject("score") ?: return null
+            val score = PianoScore.fromJson(scoreObj, isBuiltIn = wasBuiltIn) ?: return null
+            return TrashedScoreEntry(
+                score = score.copy(targetKeyCount = mode.keyCount),
+                mode = mode,
+                deletedAtMs = deletedAtMs,
+                wasBuiltIn = wasBuiltIn
+            )
+        }
+    }
+}
+
+data class TrashedCalibrationProfileEntry(
+    val profile: CalibrationProfile,
+    val deletedAtMs: Long
+) {
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+        nowMs - deletedAtMs >= RECYCLE_BIN_RETENTION_MS
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("deletedAtMs", deletedAtMs)
+        put("profile", profile.toJson())
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject?): TrashedCalibrationProfileEntry? {
+            if (obj == null) return null
+            val deletedAtMs = obj.optLong("deletedAtMs", 0L)
+            if (deletedAtMs <= 0L) return null
+            val profile = CalibrationProfile.fromJson(obj.optJSONObject("profile")) ?: return null
+            return TrashedCalibrationProfileEntry(
+                profile = profile,
+                deletedAtMs = deletedAtMs
+            )
+        }
+    }
+}

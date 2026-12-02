@@ -18,6 +18,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -25,16 +26,33 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,15 +69,19 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.sp
+import com.zerointerrupt.piano.model.PianoSettings
 import com.zerointerrupt.piano.player.OverlayMode
 import com.zerointerrupt.piano.player.PlaybackSnapshot
 import com.zerointerrupt.piano.player.PlaybackStatus
 import com.zerointerrupt.piano.rpc.RpcConnectionProbe
 import com.zerointerrupt.piano.ui.PianoUiCallbacks
 import com.zerointerrupt.piano.ui.components.OverflowMenuAction
-import com.zerointerrupt.piano.ui.components.PageTopHeader
+import com.zerointerrupt.piano.ui.components.StickyBlurredPageHeader
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -72,9 +94,10 @@ fun HomeTab(
     hasToken: Boolean,
     overlayMode: OverlayMode,
     overlayPermGranted: Boolean,
+    batteryOptIgnored: Boolean,
     playback: PlaybackSnapshot,
     probe: RpcConnectionProbe?,
-    onNavigateToTuning: () -> Unit,
+    onOpenSetupWizard: () -> Unit,
     callbacks: PianoUiCallbacks,
     modifier: Modifier = Modifier
 ) {
@@ -82,56 +105,38 @@ fun HomeTab(
     val overlayVisible = overlayMode != OverlayMode.OFF
     val isPlaying = playback.status == PlaybackStatus.PLAYING
 
-    val rpcBadge = when {
-        !hasToken -> "未填 Token"
+    val rpcConnected = hasToken && probe != null && probe.ok && probe.shizukuConnected
+    val needsSetup = !overlayPermGranted || !hasToken || (probe != null && (!probe.ok || !probe.shizukuConnected))
+    val wizardBadge = when {
+        !overlayPermGranted || !hasToken -> "待配置"
+        rpcConnected -> "已就绪"
         probe == null -> "待测连"
-        probe.ok && probe.shizukuConnected -> "${probe.latencyMs}ms"
-        probe.ok -> "Shizuku 未连"
-        else -> "RPC 断开"
+        else -> "未就绪"
     }
-    val rpcNeedsAttention = !hasToken || (probe != null && (!probe.ok || !probe.shizukuConnected))
 
     val menuActions = listOf(
         OverflowMenuAction(
-            label = "连接与调优",
-            badge = rpcBadge,
-            badgeHighlight = rpcNeedsAttention,
-            onClick = onNavigateToTuning
-        ),
-        OverflowMenuAction(
-            label = "测试 RPC 连接",
-            enabled = hasToken,
-            onClick = callbacks.onProbeRpc
-        ),
-        OverflowMenuAction(
-            label = "打开连点器",
-            onClick = callbacks.onOpenClickerApp
+            label = "初始化向导",
+            badge = wizardBadge,
+            badgeHighlight = needsSetup,
+            onClick = onOpenSetupWizard
         )
     )
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val minDim = minOf(maxWidth, maxHeight)
+        val availableH = (maxHeight - 150.dp).coerceAtLeast(136.dp)
         val ringSize = when {
-            maxHeight < 380.dp -> 148.dp
-            maxHeight < 540.dp -> 176.dp
-            else -> 212.dp
+            maxHeight < 380.dp -> minOf(148.dp, availableH)
+            minDim <= 430.dp -> if (maxHeight < 540.dp) 176.dp else 212.dp
+            else -> minOf(minDim * 0.48f, availableH).coerceIn(212.dp, 360.dp)
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            PageTopHeader(
-                title = "启动",
-                menuActions = menuActions,
-                showMenuAlertDot = !hasToken
-            )
-
+        Box(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxSize()
+                    .padding(top = 64.dp, start = 20.dp, end = 20.dp, bottom = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
                 HeroWavyRingButton(
@@ -144,6 +149,263 @@ fun HomeTab(
                         callbacks.onTogglePlayerOverlay()
                     }
                 )
+            }
+
+            StickyBlurredPageHeader(
+                title = "启动",
+                menuActions = menuActions,
+                showMenuAlertDot = !overlayPermGranted || !hasToken || !batteryOptIgnored,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PianoSetupWizardBottomSheet(
+    settings: PianoSettings,
+    probe: RpcConnectionProbe?,
+    overlayPermGranted: Boolean,
+    batteryOptIgnored: Boolean,
+    callbacks: PianoUiCallbacks,
+    onDismiss: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var tokenInput by remember(settings.rpcToken) { mutableStateOf(settings.rpcToken) }
+    val hasToken = settings.rpcToken.isNotBlank()
+    val rpcReady = hasToken && probe != null && probe.ok && probe.shizukuConnected
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "初始化向导",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+
+            WizardStepCard(
+                step = "1",
+                title = "悬浮窗权限",
+                subtitle = if (overlayPermGranted) "已授权" else "用于显示悬浮演奏条与键位校准",
+                done = overlayPermGranted,
+                actionLabel = if (overlayPermGranted) "已完成" else "去开启",
+                onAction = callbacks.onGrantOverlay
+            )
+
+            WizardStepCard(
+                step = "2",
+                title = "省电策略（建议）",
+                subtitle = if (batteryOptIgnored) "已忽略电池优化" else "建议设为无限制，防止后台断连",
+                done = batteryOptIgnored,
+                actionLabel = if (batteryOptIgnored) "已完成" else "去设置",
+                onAction = callbacks.onGrantBatteryOpt
+            )
+
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = cs.surfaceContainerHigh
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (rpcReady) cs.primary else cs.secondaryContainer
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (rpcReady) "✓" else "3",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (rpcReady) cs.onPrimary else cs.onSecondaryContainer
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "RPC Access Token",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = when {
+                                    !hasToken -> "未配置，请从连点器复制 Access Token"
+                                    probe == null -> "已填写，可点击测试连接"
+                                    probe.ok && probe.shizukuConnected -> "已连接 · ${probe.latencyMs}ms"
+                                    probe.ok -> "连点器底层未就绪"
+                                    else -> probe.error
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (probe != null && (!probe.ok || !probe.shizukuConnected)) {
+                                    cs.error
+                                } else {
+                                    cs.onSurfaceVariant
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = {
+                            tokenInput = it
+                            callbacks.onUpdateToken(it)
+                        },
+                        label = { Text("Access Token") },
+                        placeholder = { Text("粘贴连点器 Token") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalButton(
+                            onClick = callbacks.onPasteToken,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1.05f)
+                                .height(38.dp)
+                        ) {
+                            Text(
+                                text = "粘贴",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Button(
+                            onClick = callbacks.onProbeRpc,
+                            enabled = hasToken,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1.15f)
+                                .height(38.dp)
+                        ) {
+                            Text(
+                                text = "测试连接",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = callbacks.onOpenClickerApp,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1.0f)
+                                .height(38.dp)
+                        ) {
+                            Text(
+                                text = "打开连点器",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WizardStepCard(
+    step: String,
+    title: String,
+    subtitle: String,
+    done: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = cs.surfaceContainerHigh
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(if (done) cs.primary else cs.secondaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (done) "✓" else step,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (done) cs.onPrimary else cs.onSecondaryContainer
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (done) {
+                FilledTonalButton(
+                    onClick = onAction,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = cs.secondaryContainer.copy(alpha = 0.6f)
+                    )
+                ) {
+                    Text(actionLabel)
+                }
+            } else {
+                Button(onClick = onAction) {
+                    Text(actionLabel)
+                }
             }
         }
     }
@@ -201,10 +463,21 @@ private fun HeroWavyRingButton(
     val trackColor = cs.secondaryContainer
     val wavyPath = remember { Path() }
     val triPath = remember { Path() }
+    val scaleRatio = (ringSize / 212.dp).coerceIn(0.85f, 1.7f)
+    val labelBaseStyle = MaterialTheme.typography.titleLarge
+    val labelStyle = if (scaleRatio > 1.05f) {
+        val fontScale = 1f + (scaleRatio - 1f) * 0.42f
+        labelBaseStyle.copy(
+            fontSize = if (labelBaseStyle.fontSize.isSpecified) labelBaseStyle.fontSize * fontScale else labelBaseStyle.fontSize,
+            lineHeight = if (labelBaseStyle.lineHeight.isSpecified) labelBaseStyle.lineHeight * fontScale else labelBaseStyle.lineHeight
+        )
+    } else {
+        labelBaseStyle
+    }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy((16f * scaleRatio.coerceAtMost(1.4f)).dp)
     ) {
         Box(
             modifier = Modifier
@@ -364,7 +637,7 @@ private fun HeroWavyRingButton(
                 needsPermission -> "授权悬浮窗"
                 else -> "开启悬浮窗"
             },
-            style = MaterialTheme.typography.titleLarge,
+            style = labelStyle,
             fontWeight = FontWeight.SemiBold,
             color = cs.onSurface
         )

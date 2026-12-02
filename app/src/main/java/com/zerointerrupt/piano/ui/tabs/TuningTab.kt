@@ -3,11 +3,11 @@ package com.zerointerrupt.piano.ui.tabs
 import android.os.Build
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
@@ -52,7 +51,8 @@ import com.zerointerrupt.piano.ui.components.ExpressiveCard
 import com.zerointerrupt.piano.ui.components.ExpressiveConnectedGroup
 import com.zerointerrupt.piano.ui.components.ExpressiveOption
 import com.zerointerrupt.piano.ui.components.ExpressiveSliderBlock
-import com.zerointerrupt.piano.ui.components.PageTopHeader
+import com.zerointerrupt.piano.ui.components.OverflowMenuAction
+import com.zerointerrupt.piano.ui.components.StickyBlurredPageHeader
 import kotlin.math.roundToInt
 
 @Composable
@@ -63,33 +63,59 @@ fun TuningTab(
     callbacks: PianoUiCallbacks,
     modifier: Modifier = Modifier
 ) {
-    if (isLandscape) {
-        Row(
-            modifier = modifier
+    val menuActions = listOf(
+        OverflowMenuAction(
+            label = "恢复默认参数",
+            onClick = callbacks.onResetDefaults
+        )
+    )
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                PageTopHeader(
-                    title = "连接与外观",
-                    trailingAction = {
-                        RpcStatusBadge(
+            Spacer(Modifier.height(74.dp))
+
+            if (isLandscape) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        RpcConfigCard(
+                            settings = settings,
                             probe = probe,
-                            hasToken = settings.rpcToken.isNotBlank(),
-                            onClick = callbacks.onProbeRpc
+                            callbacks = callbacks
+                        )
+                        AppearanceSettingsCard(
+                            settings = settings,
+                            onThemeModeChange = callbacks.onThemeModeChange,
+                            onDynamicColorChange = callbacks.onDynamicColorChange,
+                            onCheckUpdate = callbacks.onCheckUpdate
                         )
                     }
-                )
+                    HardwareTuningCard(
+                        settings = settings,
+                        callbacks = callbacks,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            } else {
                 RpcConfigCard(
                     settings = settings,
                     probe = probe,
+                    callbacks = callbacks
+                )
+                HardwareTuningCard(
+                    settings = settings,
                     callbacks = callbacks
                 )
                 AppearanceSettingsCard(
@@ -98,59 +124,23 @@ fun TuningTab(
                     onDynamicColorChange = callbacks.onDynamicColorChange,
                     onCheckUpdate = callbacks.onCheckUpdate
                 )
-                Spacer(Modifier.height(4.dp))
             }
 
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                PageTopHeader(title = "硬件调优")
-                HardwareTuningCard(
-                    settings = settings,
-                    callbacks = callbacks
+            Spacer(Modifier.height(18.dp))
+        }
+
+        StickyBlurredPageHeader(
+            title = "连接调优",
+            menuActions = menuActions,
+            trailingAction = {
+                RpcStatusBadge(
+                    probe = probe,
+                    hasToken = settings.rpcToken.isNotBlank(),
+                    onClick = callbacks.onProbeRpc
                 )
-                Spacer(Modifier.height(4.dp))
-            }
-        }
-    } else {
-        Column(
-            modifier = modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            PageTopHeader(
-                title = "连接与调优",
-                trailingAction = {
-                    RpcStatusBadge(
-                        probe = probe,
-                        hasToken = settings.rpcToken.isNotBlank(),
-                        onClick = callbacks.onProbeRpc
-                    )
-                }
-            )
-            RpcConfigCard(
-                settings = settings,
-                probe = probe,
-                callbacks = callbacks
-            )
-            HardwareTuningCard(
-                settings = settings,
-                callbacks = callbacks
-            )
-            AppearanceSettingsCard(
-                settings = settings,
-                onThemeModeChange = callbacks.onThemeModeChange,
-                onDynamicColorChange = callbacks.onDynamicColorChange,
-                onCheckUpdate = callbacks.onCheckUpdate
-            )
-            Spacer(Modifier.height(6.dp))
-        }
+            },
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
     }
 }
 
@@ -162,13 +152,13 @@ private fun RpcStatusBadge(
 ) {
     val cs = MaterialTheme.colorScheme
     val (label, bg, fg) = when {
-        !hasToken -> Triple("未填 Token", cs.errorContainer, cs.onErrorContainer)
-        probe == null -> Triple("点此测连", cs.surfaceContainerHigh, cs.onSurfaceVariant)
+        !hasToken -> Triple("未配置", cs.errorContainer, cs.onErrorContainer)
+        probe == null -> Triple("测连", cs.surfaceContainerHigh, cs.onSurfaceVariant)
         probe.ok && probe.shizukuConnected ->
-            Triple("RPC ${probe.latencyMs}ms", cs.tertiaryContainer, cs.onTertiaryContainer)
+            Triple("${probe.latencyMs}ms", cs.tertiaryContainer, cs.onTertiaryContainer)
         probe.ok ->
-            Triple("Shizuku 未连", cs.errorContainer, cs.onErrorContainer)
-        else -> Triple("RPC 断开", cs.errorContainer, cs.onErrorContainer)
+            Triple("未就绪", cs.errorContainer, cs.onErrorContainer)
+        else -> Triple("断开", cs.errorContainer, cs.onErrorContainer)
     }
     Surface(
         shape = CircleShape,
@@ -193,12 +183,13 @@ private fun AppearanceSettingsCard(
     settings: PianoSettings,
     onThemeModeChange: (AppThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
-    onCheckUpdate: () -> Unit
+    onCheckUpdate: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
     val supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    ExpressiveCard {
+    ExpressiveCard(modifier = modifier) {
         Column(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -227,34 +218,19 @@ private fun AppearanceSettingsCard(
                 )
             }
 
-            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
+                Text(
+                    text = "动态取色",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = "动态取色（Material You）",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = if (supportsDynamicColor) {
-                            "根据系统壁纸自动生成主界面与悬浮窗配色"
-                        } else {
-                            "需要 Android 12 及以上系统支持"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant
-                    )
-                }
+                        .padding(end = 12.dp)
+                )
                 CheckSwitch(
                     checked = supportsDynamicColor && settings.dynamicColor,
                     onCheckedChange = { onDynamicColorChange(it) },
@@ -281,7 +257,7 @@ private fun AppearanceSettingsCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "当前 v${BuildConfig.VERSION_NAME} · GitHub Releases",
+                        text = "v${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
                     )
@@ -309,18 +285,19 @@ private fun AppearanceSettingsCard(
 private fun RpcConfigCard(
     settings: PianoSettings,
     probe: RpcConnectionProbe?,
-    callbacks: PianoUiCallbacks
+    callbacks: PianoUiCallbacks,
+    modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
     var tokenInput by remember(settings.rpcToken) { mutableStateOf(settings.rpcToken) }
 
-    ExpressiveCard {
+    ExpressiveCard(modifier = modifier) {
         Column(
             modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "连点器 RPC 接口桥 (${settings.rpcHost}:${settings.rpcPort})",
+                text = "RPC 连接",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -330,8 +307,8 @@ private fun RpcConfigCard(
                     tokenInput = it
                     callbacks.onUpdateToken(it)
                 },
-                label = { Text("RPC Access Token") },
-                placeholder = { Text("粘贴连点器「实验室 → RPC 接口桥」中的 Token") },
+                label = { Text("Access Token") },
+                placeholder = { Text("粘贴连点器 Token") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -345,11 +322,11 @@ private fun RpcConfigCard(
                     shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier
-                        .weight(1.22f)
+                        .weight(1.1f)
                         .height(40.dp)
                 ) {
                     Text(
-                        text = "粘贴 Token",
+                        text = "粘贴",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -362,7 +339,7 @@ private fun RpcConfigCard(
                     shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier
-                        .weight(1.03f)
+                        .weight(1.1f)
                         .height(40.dp)
                 ) {
                     Text(
@@ -379,7 +356,7 @@ private fun RpcConfigCard(
                     shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier
-                        .weight(0.75f)
+                        .weight(0.9f)
                         .height(40.dp)
                 ) {
                     Text(
@@ -393,28 +370,15 @@ private fun RpcConfigCard(
                 }
             }
             if (probe != null) {
-                val statusText = if (probe.ok) {
-                    "连接成功 · 延迟 ${probe.latencyMs}ms · Shizuku=${probe.shizukuConnected} · 引擎=${probe.engineMode} · 悬浮窗=${probe.overlayVisible}"
-                } else {
-                    probe.error
+                val statusText = when {
+                    probe.ok && probe.shizukuConnected -> "已连接 · ${probe.latencyMs}ms"
+                    probe.ok -> "连点器底层未就绪"
+                    else -> probe.error
                 }
                 Text(
                     text = statusText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (probe.ok) cs.primary else cs.error
-                )
-            }
-
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = cs.surfaceContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = "HyperOS 实测提醒：切换游戏后，若连点器未开启悬浮窗且电池策略未设为「无限制」，系统约 5 秒后会冻结连点器导致 RPC 超时。建议保持连点器悬浮条（可收起）开启。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
-                    modifier = Modifier.padding(12.dp)
+                    color = if (probe.ok && probe.shizukuConnected) cs.primary else cs.error
                 )
             }
         }
@@ -424,35 +388,23 @@ private fun RpcConfigCard(
 @Composable
 private fun HardwareTuningCard(
     settings: PianoSettings,
-    callbacks: PianoUiCallbacks
+    callbacks: PianoUiCallbacks,
+    modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-    ExpressiveCard {
+    ExpressiveCard(modifier = modifier) {
         Column(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "M0 真机安全参数",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                OutlinedButton(
-                    onClick = callbacks.onResetDefaults,
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    Text("恢复默认", fontSize = 12.sp, maxLines = 1, softWrap = false)
-                }
-            }
+            Text(
+                text = "演奏参数",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
 
             ExpressiveSliderBlock(
-                label = "最短按压时长 (M0 底线 ≥ 28ms)",
+                label = "最短按压时长",
                 valueBadge = "${settings.minPressMs} ms",
                 value = settings.minPressMs.toFloat(),
                 valueRange = PianoSettings.FLOOR_PRESS_MS.toFloat()..100f,
@@ -466,7 +418,7 @@ private fun HardwareTuningCard(
             )
 
             ExpressiveSliderBlock(
-                label = "同键最小抬指间隔 (M0 防粘连 ≥ 35ms)",
+                label = "同键抬指间隔",
                 valueBadge = "${settings.minRestrikeGapMs} ms",
                 value = settings.minRestrikeGapMs.toFloat(),
                 valueRange = PianoSettings.FLOOR_RESTRIKE_GAP_MS.toFloat()..140f,
@@ -480,7 +432,7 @@ private fun HardwareTuningCard(
             )
 
             ExpressiveSliderBlock(
-                label = "最大并发键数 (TouchMux 16 槽位保护)",
+                label = "最大并发键数",
                 valueBadge = "${settings.maxPolyphony} 键",
                 value = settings.maxPolyphony.toFloat(),
                 valueRange = 4f..14f,
@@ -494,7 +446,7 @@ private fun HardwareTuningCard(
             )
 
             ExpressiveSliderBlock(
-                label = "单音封顶持续时长",
+                label = "单音最长按住",
                 valueBadge = "${settings.maxTapHoldMs} ms",
                 value = settings.maxTapHoldMs.toFloat(),
                 valueRange = 150f..1200f,

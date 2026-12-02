@@ -1,6 +1,7 @@
 package com.zerointerrupt.piano.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -10,6 +11,7 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -25,12 +27,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,11 +60,13 @@ import com.zerointerrupt.piano.ui.theme.ZeroInterruptPianoTheme
 import com.zerointerrupt.piano.ui.theme.resolveIsDarkTheme
 import com.zerointerrupt.piano.update.GitHubReleaseInfo
 import com.zerointerrupt.piano.update.GitHubUpdateChecker
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
     private var overlayPermGranted by mutableStateOf(false)
+    private var batteryOptIgnored by mutableStateOf(true)
     private var pendingUpdateRelease by mutableStateOf<GitHubReleaseInfo?>(null)
     private lateinit var snackbarHostState: SnackbarHostState
     private var pendingImportMode: KeyboardMode = KeyboardMode.KEYS_21
@@ -69,7 +74,13 @@ class MainActivity : ComponentActivity() {
     private val overlayPermLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        overlayPermGranted = Settings.canDrawOverlays(this)
+        refreshSystemPermissions()
+    }
+
+    private val batteryOptLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        refreshSystemPermissions()
     }
 
     private val notifPermLauncher = registerForActivityResult(
@@ -88,7 +99,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         PianoPlayerEngine.initialize(this)
-        overlayPermGranted = Settings.canDrawOverlays(this)
+        refreshSystemPermissions()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -102,10 +113,12 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val scores by PianoPlayerEngine.scores.collectAsState()
+            val trashedScores by PianoPlayerEngine.trashedScores.collectAsState()
             val selectedScore by PianoPlayerEngine.selectedScore.collectAsState()
             val settings by PianoPlayerEngine.settings.collectAsState()
             val calibration by PianoPlayerEngine.calibration.collectAsState()
             val calibrationProfiles by PianoPlayerEngine.calibrationProfiles.collectAsState()
+            val trashedCalibrationProfiles by PianoPlayerEngine.trashedCalibrationProfiles.collectAsState()
             val activeCalibrationProfileId by PianoPlayerEngine.activeCalibrationProfileId.collectAsState()
             val playback by PianoPlayerEngine.playback.collectAsState()
             val probe by PianoPlayerEngine.probeState.collectAsState()
@@ -118,12 +131,44 @@ class MainActivity : ComponentActivity() {
                 PianoUiCallbacks(
                     onSelectScore = { id -> PianoPlayerEngine.selectScore(id) },
                     onDeleteScore = { id ->
-                        PianoPlayerEngine.deleteImportedScore(id)
-                        scope.launch { snackbarHostState.showSnackbar("已删除导入乐谱") }
+                        val deleted = PianoPlayerEngine.deleteScore(id)
+                        if (deleted != null) {
+                            showUndoSnackbar(
+                                scope = scope,
+                                message = "已移入回收站「${deleted.score.title}」",
+                                onUndo = { PianoPlayerEngine.restoreDeletedScore(deleted) }
+                            )
+                        }
                     },
                     onImportFile = { targetMode ->
                         pendingImportMode = targetMode
                         openDocLauncher.launch(arrayOf("*/*"))
+                    },
+                    onRestoreTrashedScore = { entry ->
+                        PianoPlayerEngine.restoreScoreFromTrash(entry)
+                        showUndoSnackbar(
+                            scope = scope,
+                            message = "已恢复「${entry.score.title}」",
+                            onUndo = { PianoPlayerEngine.undoRestoreScoreFromTrash(entry) }
+                        )
+                    },
+                    onPermanentlyDeleteTrashedScore = { entry ->
+                        PianoPlayerEngine.permanentlyDeleteTrashedScore(entry)
+                        showUndoSnackbar(
+                            scope = scope,
+                            message = "已彻底删除「${entry.score.title}」",
+                            onUndo = { PianoPlayerEngine.reinsertTrashedScore(entry) }
+                        )
+                    },
+                    onEmptyScoreTrash = {
+                        val snapshot = PianoPlayerEngine.emptyScoreTrash()
+                        if (snapshot.isNotEmpty()) {
+                            showUndoSnackbar(
+                                scope = scope,
+                                message = "已清空曲目回收站 (${snapshot.size})",
+                                onUndo = { PianoPlayerEngine.restoreScoreTrashSnapshot(snapshot) }
+                            )
+                        }
                     },
                     onTogglePlayPause = { PianoPlayerEngine.togglePlayPause() },
                     onStopPlayback = { PianoPlayerEngine.stop() },
@@ -132,30 +177,83 @@ class MainActivity : ComponentActivity() {
                     onOpenCalibrationOverlay = { launchOverlayAction(PianoOverlayService.ACTION_SHOW_CALIBRATION) },
                     onOpenManualCalibrationOverlay = { launchOverlayAction(PianoOverlayService.ACTION_SHOW_MANUAL_CALIBRATION) },
                     onSelectCalibrationProfile = { profileId ->
-                        val switched = PianoPlayerEngine.selectCalibrationProfile(profileId)
-                        if (switched != null) {
-                            scope.launch {
-                                snackbarHostState.showSnackbar("已切换至校准方案「${switched.name}」(${switched.keyboardMode.label})")
-                            }
-                        }
+                        PianoPlayerEngine.selectCalibrationProfile(profileId)
                     },
-                    onCreateCalibrationProfile = { name, copyCurrent ->
+                    onCreateCalibrationProfile = { name, copyCurrent, chosenMode ->
+                        val prevActiveId = PianoPlayerEngine.activeCalibrationProfileId.value
+                        val prevMode = PianoPlayerEngine.settings.value.keyboardMode
                         val created = PianoPlayerEngine.createCalibrationProfile(
                             name = name,
                             copyFromActive = copyCurrent,
-                            keyboardMode = PianoPlayerEngine.settings.value.keyboardMode
+                            keyboardMode = chosenMode
                         )
-                        scope.launch { snackbarHostState.showSnackbar("已创建并切换至方案「${created.name}」") }
+                        if (PianoPlayerEngine.settings.value.keyboardMode != chosenMode) {
+                            PianoPlayerEngine.setKeyboardMode(chosenMode)
+                        }
+                        showUndoSnackbar(
+                            scope = scope,
+                            message = "已创建「${created.name}」(${chosenMode.label})",
+                            onUndo = {
+                                PianoPlayerEngine.undoCreateCalibrationProfile(
+                                    createdProfileId = created.id,
+                                    previousActiveId = prevActiveId,
+                                    previousKeyboardMode = prevMode
+                                )
+                            }
+                        )
                     },
                     onRenameCalibrationProfile = { profileId, newName ->
-                        PianoPlayerEngine.renameCalibrationProfile(profileId, newName)
-                        scope.launch { snackbarHostState.showSnackbar("已重命名为「${newName.trim()}」") }
-                    },
-                    onDeleteCalibrationProfile = { profileId ->
-                        if (PianoPlayerEngine.deleteCalibrationProfile(profileId)) {
-                            scope.launch { snackbarHostState.showSnackbar("已删除校准方案") }
+                        val trimmed = newName.trim().take(24)
+                        val oldName = PianoPlayerEngine.renameCalibrationProfile(profileId, trimmed)
+                        if (oldName != null) {
+                            showUndoSnackbar(
+                                scope = scope,
+                                message = "已重命名为「$trimmed」",
+                                onUndo = {
+                                    PianoPlayerEngine.renameCalibrationProfile(profileId, oldName)
+                                }
+                            )
                         }
                     },
+                    onDeleteCalibrationProfile = { profileId ->
+                        val deleted = PianoPlayerEngine.deleteCalibrationProfile(profileId)
+                        if (deleted != null) {
+                            showUndoSnackbar(
+                                scope = scope,
+                                message = "已移入回收站「${deleted.profile.name}」",
+                                onUndo = { PianoPlayerEngine.restoreDeletedCalibrationProfile(deleted) }
+                            )
+                        }
+                    },
+                    onRestoreTrashedCalibrationProfile = { entry ->
+                        if (PianoPlayerEngine.restoreCalibrationProfileFromTrash(entry)) {
+                            showUndoSnackbar(
+                                scope = scope,
+                                message = "已恢复「${entry.profile.name}」",
+                                onUndo = { PianoPlayerEngine.undoRestoreCalibrationProfileFromTrash(entry) }
+                            )
+                        }
+                    },
+                    onPermanentlyDeleteTrashedCalibrationProfile = { entry ->
+                        PianoPlayerEngine.permanentlyDeleteTrashedCalibrationProfile(entry)
+                        showUndoSnackbar(
+                            scope = scope,
+                            message = "已彻底删除「${entry.profile.name}」",
+                            onUndo = { PianoPlayerEngine.reinsertTrashedCalibrationProfile(entry) }
+                        )
+                    },
+                    onEmptyCalibrationProfileTrash = {
+                        val snapshot = PianoPlayerEngine.emptyCalibrationProfileTrash()
+                        if (snapshot.isNotEmpty()) {
+                            showUndoSnackbar(
+                                scope = scope,
+                                message = "已清空校准回收站 (${snapshot.size})",
+                                onUndo = { PianoPlayerEngine.restoreCalibrationProfileTrashSnapshot(snapshot) }
+                            )
+                        }
+                    },
+                    onGrantOverlay = { openOverlayPermissionSettings() },
+                    onGrantBatteryOpt = { openBatteryOptimizationSettings(scope) },
                     onTogglePlayerOverlay = {
                         if (PianoPlayerEngine.overlayMode.value == OverlayMode.OFF) {
                             launchOverlayAction(PianoOverlayService.ACTION_SHOW_PLAYER)
@@ -175,9 +273,7 @@ class MainActivity : ComponentActivity() {
                             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             cm?.setPrimaryClip(ClipData.newPlainText("ZeroInterruptPiano Bundle", summary.json))
                             scope.launch {
-                                snackbarHostState.showSnackbar(
-                                    "已复制连点器 Bundle JSON（${summary.stepCount} 步 · ${summary.subPresetCount} 个复用和弦子方案），可在连点器「批量导入 JSON」粘贴"
-                                )
+                                snackbarHostState.showSnackbar("已复制 JSON（${summary.stepCount} 步）")
                             }
                         }
                     },
@@ -185,7 +281,7 @@ class MainActivity : ComponentActivity() {
                         PianoPlayerEngine.probeRpcAsync { res ->
                             scope.launch {
                                 snackbarHostState.showSnackbar(
-                                    if (res.ok) "RPC 正常 (${res.latencyMs}ms)" else res.error
+                                    if (res.ok) "已连接 (${res.latencyMs}ms)" else res.error
                                 )
                             }
                         }
@@ -197,9 +293,16 @@ class MainActivity : ComponentActivity() {
                         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
                         if (pasted.isNotEmpty()) {
+                            val prevToken = PianoPlayerEngine.settings.value.rpcToken
                             PianoPlayerEngine.updateSettings { it.copy(rpcToken = pasted) }
                             PianoPlayerEngine.probeRpcAsync()
-                            scope.launch { snackbarHostState.showSnackbar("已粘贴 Token 并开始探测") }
+                            showUndoSnackbar(
+                                scope = scope,
+                                message = "已粘贴并测试连接",
+                                onUndo = {
+                                    PianoPlayerEngine.updateSettings { it.copy(rpcToken = prevToken) }
+                                }
+                            )
                         } else {
                             scope.launch { snackbarHostState.showSnackbar("剪贴板为空") }
                         }
@@ -209,7 +312,7 @@ class MainActivity : ComponentActivity() {
                         if (launchIntent != null) {
                             startActivity(launchIntent)
                         } else {
-                            scope.launch { snackbarHostState.showSnackbar("未检测到 ZeroInterruptClicker") }
+                            scope.launch { snackbarHostState.showSnackbar("未检测到零断触连点器") }
                         }
                     },
                     onMinPressChange = { v -> PianoPlayerEngine.updateSettings { it.copy(minPressMs = v) } },
@@ -217,6 +320,7 @@ class MainActivity : ComponentActivity() {
                     onMaxPolyChange = { v -> PianoPlayerEngine.updateSettings { it.copy(maxPolyphony = v) } },
                     onMaxHoldChange = { v -> PianoPlayerEngine.updateSettings { it.copy(maxTapHoldMs = v) } },
                     onResetDefaults = {
+                        val prev = PianoPlayerEngine.settings.value
                         PianoPlayerEngine.updateSettings {
                             it.copy(
                                 minPressMs = PianoSettings.DEFAULT_MIN_PRESS_MS,
@@ -225,11 +329,28 @@ class MainActivity : ComponentActivity() {
                                 maxTapHoldMs = PianoSettings.DEFAULT_MAX_TAP_HOLD_MS
                             )
                         }
-                        scope.launch { snackbarHostState.showSnackbar("已恢复 M0 实测推荐默认参数") }
+                        showUndoSnackbar(
+                            scope = scope,
+                            message = "已恢复默认参数",
+                            onUndo = {
+                                PianoPlayerEngine.updateSettings {
+                                    it.copy(
+                                        minPressMs = prev.minPressMs,
+                                        minRestrikeGapMs = prev.minRestrikeGapMs,
+                                        maxPolyphony = prev.maxPolyphony,
+                                        maxTapHoldMs = prev.maxTapHoldMs
+                                    )
+                                }
+                            }
+                        )
                     },
                     onResetCalibration = {
-                        PianoPlayerEngine.resetCalibration()
-                        scope.launch { snackbarHostState.showSnackbar("已重置为 M0 默认 3×7 布局") }
+                        val prevSnapshot = PianoPlayerEngine.resetCalibration()
+                        showUndoSnackbar(
+                            scope = scope,
+                            message = "已重置为默认网格",
+                            onUndo = { PianoPlayerEngine.restoreCalibrationProfileSnapshot(prevSnapshot) }
+                        )
                     },
                     onThemeModeChange = { mode ->
                         PianoPlayerEngine.updateSettings { it.copy(themeMode = mode) }
@@ -239,27 +360,25 @@ class MainActivity : ComponentActivity() {
                     },
                     onKeyboardModeChange = { mode ->
                         PianoPlayerEngine.setKeyboardMode(mode)
-                        scope.launch { snackbarHostState.showSnackbar("已切换至 ${mode.label} 模式") }
                     },
                     onCheckUpdate = {
                         scope.launch {
-                            snackbarHostState.showSnackbar("正在检查 GitHub 最新版本…")
+                            snackbarHostState.showSnackbar("正在检查更新…")
                             val result = GitHubUpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
                             result.onSuccess { release ->
                                 if (release != null) {
                                     pendingUpdateRelease = release
                                 } else {
-                                    snackbarHostState.showSnackbar("当前已是最新版本 (v${BuildConfig.VERSION_NAME})")
+                                    snackbarHostState.showSnackbar("已是最新版本 (v${BuildConfig.VERSION_NAME})")
                                 }
                             }.onFailure { err ->
-                                snackbarHostState.showSnackbar("检查更新失败：${err.message ?: "网络异常"}")
+                                snackbarHostState.showSnackbar("检查失败：${err.message ?: "网络异常"}")
                             }
                         }
                     }
                 )
             }
 
-            // Silent auto-check on launch
             LaunchedEffect(Unit) {
                 val result = GitHubUpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
                 val release = result.getOrNull()
@@ -287,15 +406,18 @@ class MainActivity : ComponentActivity() {
             ) {
                 MainScreen(
                     scores = scores,
+                    trashedScores = trashedScores,
                     selectedScore = selectedScore,
                     settings = settings,
                     calibration = calibration,
                     calibrationProfiles = calibrationProfiles,
+                    trashedCalibrationProfiles = trashedCalibrationProfiles,
                     activeCalibrationProfileId = activeCalibrationProfileId,
                     playback = playback,
                     probe = probe,
                     overlayMode = overlayMode,
                     overlayPermGranted = overlayPermGranted,
+                    batteryOptIgnored = batteryOptIgnored,
                     snackbarHostState = snackbarHostState,
                     callbacks = callbacks
                 )
@@ -304,7 +426,6 @@ class MainActivity : ComponentActivity() {
                     val cs = MaterialTheme.colorScheme
                     AlertDialog(
                         onDismissRequest = { pendingUpdateRelease = null },
-                        shape = RoundedCornerShape(24.dp),
                         title = {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
@@ -342,7 +463,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                                 Text(
-                                    text = release.body.ifBlank { "包含最新功能优化与问题修复，点击下方按钮即可下载安装。" },
+                                    text = release.body.ifBlank { "包含最新优化与问题修复。" },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onSurfaceVariant
                                 )
@@ -371,7 +492,7 @@ class MainActivity : ComponentActivity() {
                                         pendingUpdateRelease = null
                                     }
                                 ) {
-                                    Text("忽略此版")
+                                    Text("忽略")
                                 }
                                 TextButton(onClick = { pendingUpdateRelease = null }) {
                                     Text("稍后")
@@ -386,9 +507,59 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        overlayPermGranted = Settings.canDrawOverlays(this)
+        refreshSystemPermissions()
+        PianoPlayerEngine.purgeExpiredTrash()
         if (PianoPlayerEngine.settings.value.rpcToken.isNotBlank()) {
             PianoPlayerEngine.probeRpcAsync()
+        }
+    }
+
+    private fun showUndoSnackbar(
+        scope: CoroutineScope,
+        message: String,
+        onUndo: () -> Unit
+    ) {
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val res = snackbarHostState.showSnackbar(
+                message = message,
+                actionLabel = "撤销",
+                duration = SnackbarDuration.Short
+            )
+            if (res == SnackbarResult.ActionPerformed) {
+                onUndo()
+            }
+        }
+    }
+
+    private fun refreshSystemPermissions() {
+        overlayPermGranted = Settings.canDrawOverlays(this)
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        batteryOptIgnored = pm?.isIgnoringBatteryOptimizations(packageName) ?: true
+    }
+
+    private fun openOverlayPermissionSettings() {
+        overlayPermLauncher.launch(
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+        )
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun openBatteryOptimizationSettings(scope: CoroutineScope) {
+        try {
+            val intent = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName")
+            )
+            batteryOptLauncher.launch(intent)
+        } catch (_: Throwable) {
+            try {
+                batteryOptLauncher.launch(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Throwable) {
+                scope.launch {
+                    snackbarHostState.showSnackbar("请在系统应用信息中将本应用设为「无限制」省电策略")
+                }
+            }
         }
     }
 
@@ -404,9 +575,7 @@ class MainActivity : ComponentActivity() {
 
     private fun launchOverlayAction(actionName: String) {
         if (!Settings.canDrawOverlays(this)) {
-            overlayPermLauncher.launch(
-                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-            )
+            openOverlayPermissionSettings()
             return
         }
         ContextCompat.startForegroundService(
@@ -424,18 +593,30 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
+        val prevMode = PianoPlayerEngine.settings.value.keyboardMode
+        val prevSelectedId = PianoPlayerEngine.selectedScore.value?.id
         PianoPlayerEngine.importScore(name, stream, mode) { res ->
             runOnUiThread {
-                val msg = if (res.isSuccess) {
+                if (!::snackbarHostState.isInitialized) return@runOnUiThread
+                if (res.isSuccess) {
                     val s = res.getOrThrow()
-                    val dirName = if (mode == KeyboardMode.KEYS_36) "36_keys" else "21_keys"
-                    "导入成功 [${mode.label}]：「${s.title}」已存入 $dirName 目录，契合度 ${s.diatonicPct}% (${s.fitTierLabel})"
+                    showUndoSnackbar(
+                        scope = lifecycleScope,
+                        message = "已导入「${s.title}」(${s.diatonicPct}%)",
+                        onUndo = {
+                            PianoPlayerEngine.undoImportScore(
+                                scoreId = s.id,
+                                importedMode = mode,
+                                previousMode = prevMode,
+                                previousSelectedScoreId = prevSelectedId
+                            )
+                        }
+                    )
                 } else {
-                    "导入失败：${res.exceptionOrNull()?.message ?: "格式错误"}"
-                }
-                if (::snackbarHostState.isInitialized) {
                     lifecycleScope.launch {
-                        snackbarHostState.showSnackbar(msg)
+                        snackbarHostState.showSnackbar(
+                            "导入失败：${res.exceptionOrNull()?.message ?: "格式错误"}"
+                        )
                     }
                 }
             }

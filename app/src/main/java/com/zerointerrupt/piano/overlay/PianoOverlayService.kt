@@ -342,18 +342,20 @@ class PianoOverlayService : Service() {
             onAuditionKey = { keyId, liveGrid ->
                 triggerAuditionTapPassThrough(calibrationView, calibrationLp, keyId, liveGrid)
             },
-            onSaveGrid = { saved ->
-                val mode = PianoPlayerEngine.settings.value.keyboardMode
+            onSaveGrid = { saved, mode ->
                 showSaveCalibrationDialog(
                     grid = saved.copy(calibrationMethod = CalibrationMethod.GRID),
                     mode = mode,
-                    subtitle = "${mode.label} · 网格框选布局"
+                    subtitle = "${mode.label} · 网格框选"
                 )
             },
             onResetGrid = {
                 val def = CalibrationGrid()
-                Toast.makeText(this, "已重置为默认 3×7 布局", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已重置默认网格", Toast.LENGTH_SHORT).show()
                 def
+            },
+            onKeyboardModeChange = { nextMode ->
+                PianoPlayerEngine.setKeyboardMode(nextMode)
             },
             onSwitchToManualPick = {
                 showManualCalibrationOverlay()
@@ -400,6 +402,9 @@ class PianoOverlayService : Service() {
                     subtitle = "${mode.label} · 手动拾取 ($pickedCount/${mode.keyCount} 键)"
                 )
             },
+            onKeyboardModeChange = { nextMode ->
+                PianoPlayerEngine.setKeyboardMode(nextMode)
+            },
             onSwitchToGridMode = {
                 showCalibrationOverlay()
             },
@@ -440,32 +445,33 @@ class PianoOverlayService : Service() {
             context = this,
             palette = palette,
             currentProfileName = activeProfile.name,
+            initialKeyboardMode = mode,
             subtitle = subtitle,
-            onSaveOverwrite = { name ->
+            onSaveOverwrite = { name, chosenMode ->
                 val saved = PianoPlayerEngine.saveCalibrationProfile(
                     grid = grid,
                     name = name,
                     saveAsNew = false,
-                    keyboardMode = mode
+                    keyboardMode = chosenMode
                 )
-                if (PianoPlayerEngine.settings.value.keyboardMode != mode) {
-                    PianoPlayerEngine.setKeyboardMode(mode)
+                if (PianoPlayerEngine.settings.value.keyboardMode != chosenMode) {
+                    PianoPlayerEngine.setKeyboardMode(chosenMode)
                 }
-                Toast.makeText(this, "已更新校准方案「${saved.name}」", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已更新「${saved.name}」(${chosenMode.label})", Toast.LENGTH_SHORT).show()
                 removeSaveOverlay()
                 showPlayerBarOverlay()
             },
-            onSaveAsNew = { name ->
+            onSaveAsNew = { name, chosenMode ->
                 val saved = PianoPlayerEngine.saveCalibrationProfile(
                     grid = grid,
                     name = name,
                     saveAsNew = true,
-                    keyboardMode = mode
+                    keyboardMode = chosenMode
                 )
-                if (PianoPlayerEngine.settings.value.keyboardMode != mode) {
-                    PianoPlayerEngine.setKeyboardMode(mode)
+                if (PianoPlayerEngine.settings.value.keyboardMode != chosenMode) {
+                    PianoPlayerEngine.setKeyboardMode(chosenMode)
                 }
-                Toast.makeText(this, "已另存为新方案「${saved.name}」", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已另存为「${saved.name}」(${chosenMode.label})", Toast.LENGTH_SHORT).show()
                 removeSaveOverlay()
                 showPlayerBarOverlay()
             },

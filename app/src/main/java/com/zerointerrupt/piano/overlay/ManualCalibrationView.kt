@@ -40,6 +40,7 @@ class ManualCalibrationView(
     private val initialProfileName: String,
     private val onAuditionKey: (keyId: String, liveGrid: CalibrationGrid) -> Unit,
     private val onRequestSave: (grid: CalibrationGrid, mode: KeyboardMode) -> Unit,
+    private val onKeyboardModeChange: (KeyboardMode) -> Unit = {},
     private val onSwitchToGridMode: () -> Unit,
     private val onCancel: () -> Unit
 ) : View(context) {
@@ -685,6 +686,7 @@ class ManualCalibrationView(
                         TouchMode.BTN_MODE -> if (!movedBeyondSlop) {
                             val next = if (keyboardMode == KeyboardMode.KEYS_36) KeyboardMode.KEYS_21 else KeyboardMode.KEYS_36
                             setKeyboardMode(next)
+                            onKeyboardModeChange(next)
                             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         }
                         TouchMode.BTN_SWITCH_GRID -> if (!movedBeyondSlop) {

@@ -27,8 +27,11 @@ object PianoConfigStore {
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
     private const val KEY_KEYBOARD_MODE = "keyboard_mode"
+    private const val KEY_HIDDEN_BUILTIN_SCORES = "hidden_builtin_scores"
 
     private const val IMPORTED_DIR_ROOT = "imported_scores"
+    private const val TRASH_SCORES_DIR = "trash_scores"
+    private const val TRASH_CAL_PROFILES_FILE = "trash_calibration_profiles.json"
     const val SUBDIR_21 = "21_keys"
     const val SUBDIR_36 = "36_keys"
 
@@ -192,14 +195,50 @@ object PianoConfigStore {
             .apply()
     }
 
+    fun loadHiddenBuiltInScoreIds(context: Context, mode: KeyboardMode): Set<String> {
+        val p = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val raw = p.getStringSet(KEY_HIDDEN_BUILTIN_SCORES, emptySet()).orEmpty()
+        val prefix = "${mode.name}:"
+        return raw.mapNotNull { entry ->
+            if (entry.startsWith(prefix)) entry.removePrefix(prefix) else null
+        }.toSet()
+    }
+
+    fun hideBuiltInScore(context: Context, scoreId: String, mode: KeyboardMode) {
+        val p = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val next = p.getStringSet(KEY_HIDDEN_BUILTIN_SCORES, emptySet()).orEmpty().toMutableSet()
+        next += "${mode.name}:$scoreId"
+        p.edit().putStringSet(KEY_HIDDEN_BUILTIN_SCORES, next).apply()
+    }
+
+    fun unhideBuiltInScore(context: Context, scoreId: String, mode: KeyboardMode) {
+        val p = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val next = p.getStringSet(KEY_HIDDEN_BUILTIN_SCORES, emptySet()).orEmpty().toMutableSet()
+        next.remove("${mode.name}:$scoreId")
+        p.edit().putStringSet(KEY_HIDDEN_BUILTIN_SCORES, next).apply()
+    }
+
+    fun restoreHiddenBuiltInScores(context: Context, mode: KeyboardMode) {
+        val p = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val prefix = "${mode.name}:"
+        val next = p.getStringSet(KEY_HIDDEN_BUILTIN_SCORES, emptySet())
+            .orEmpty()
+            .filterNot { it.startsWith(prefix) }
+            .toSet()
+        p.edit().putStringSet(KEY_HIDDEN_BUILTIN_SCORES, next).apply()
+    }
+
     fun loadAllScores(context: Context, keyboardMode: KeyboardMode = KeyboardMode.KEYS_21): List<PianoScore> {
         val result = mutableListOf<PianoScore>()
+        val hiddenIds = loadHiddenBuiltInScoreIds(context, keyboardMode)
         // Built-in scores ordered by catalog.json
         try {
             val catalogRaw = context.assets.open("scores/catalog.json").bufferedReader().use { it.readText() }
             val arr = JSONArray(catalogRaw)
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
+                val id = item.optString("id", "")
+                if (id.isNotBlank() && id in hiddenIds) continue
                 val fileName = if (keyboardMode == KeyboardMode.KEYS_36) {
                     item.optString("file36", "").ifBlank { item.optString("file", "") }
                 } else {
@@ -208,7 +247,9 @@ object PianoConfigStore {
                 if (fileName.isBlank()) continue
                 val jsonRaw = context.assets.open("scores/$fileName").bufferedReader().use { it.readText() }
                 PianoScore.fromJson(JSONObject(jsonRaw), isBuiltIn = true)?.let {
-                    result += it.copy(targetKeyCount = keyboardMode.keyCount)
+                    if (it.id !in hiddenIds) {
+                        result += it.copy(targetKeyCount = keyboardMode.keyCount)
+                    }
                 }
             }
         } catch (_: Throwable) {
@@ -250,5 +291,86 @@ object PianoConfigStore {
         val otherMode = if (mode == KeyboardMode.KEYS_36) KeyboardMode.KEYS_21 else KeyboardMode.KEYS_36
         val otherFile = File(getImportedDir(context, otherMode), "$safeId.json")
         return otherFile.exists() && otherFile.delete()
+    }
+
+    private fun getTrashScoresDir(context: Context): File =
+        File(context.filesDir, TRASH_SCORES_DIR).apply { mkdirs() }
+
+    private fun trashScoreFile(context: Context, scoreId: String, mode: KeyboardMode): File {
+        val safeId = scoreId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        return File(getTrashScoresDir(context), "${mode.name}__${safeId}.json")
+    }
+
+    fun loadTrashedScores(context: Context, nowMs: Long = System.currentTimeMillis()): List<TrashedScoreEntry> {
+        val dir = getTrashScoresDir(context)
+        val result = mutableListOf<TrashedScoreEntry>()
+        dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }?.forEach { file ->
+            try {
+                val obj = JSONObject(file.readText(Charsets.UTF_8))
+                val entry = TrashedScoreEntry.fromJson(obj)
+                if (entry == null || entry.isExpired(nowMs)) {
+                    file.delete()
+                } else {
+                    result += entry
+                }
+            } catch (_: Throwable) {
+                file.delete()
+            }
+        }
+        return result.sortedByDescending { it.deletedAtMs }
+    }
+
+    fun saveTrashedScore(context: Context, entry: TrashedScoreEntry) {
+        val file = trashScoreFile(context, entry.score.id, entry.mode)
+        file.writeText(entry.toJson().toString(), Charsets.UTF_8)
+    }
+
+    fun removeTrashedScore(context: Context, scoreId: String, mode: KeyboardMode) {
+        trashScoreFile(context, scoreId, mode).delete()
+    }
+
+    fun clearTrashedScores(context: Context) {
+        getTrashScoresDir(context).listFiles()?.forEach { it.delete() }
+    }
+
+    fun replaceTrashedScores(context: Context, entries: List<TrashedScoreEntry>) {
+        clearTrashedScores(context)
+        entries.forEach { saveTrashedScore(context, it) }
+    }
+
+    fun loadTrashedCalibrationProfiles(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<TrashedCalibrationProfileEntry> {
+        val file = File(context.filesDir, TRASH_CAL_PROFILES_FILE)
+        if (!file.exists()) return emptyList()
+        val parsed = mutableListOf<TrashedCalibrationProfileEntry>()
+        var changed = false
+        try {
+            val arr = JSONArray(file.readText(Charsets.UTF_8))
+            for (i in 0 until arr.length()) {
+                val entry = TrashedCalibrationProfileEntry.fromJson(arr.optJSONObject(i))
+                if (entry == null || entry.isExpired(nowMs)) {
+                    changed = true
+                } else {
+                    parsed += entry
+                }
+            }
+        } catch (_: Throwable) {
+            file.delete()
+            return emptyList()
+        }
+        val sorted = parsed.sortedByDescending { it.deletedAtMs }
+        if (changed) {
+            saveTrashedCalibrationProfiles(context, sorted)
+        }
+        return sorted
+    }
+
+    fun saveTrashedCalibrationProfiles(context: Context, entries: List<TrashedCalibrationProfileEntry>) {
+        val file = File(context.filesDir, TRASH_CAL_PROFILES_FILE)
+        val arr = JSONArray()
+        entries.forEach { arr.put(it.toJson()) }
+        file.writeText(arr.toString(), Charsets.UTF_8)
     }
 }

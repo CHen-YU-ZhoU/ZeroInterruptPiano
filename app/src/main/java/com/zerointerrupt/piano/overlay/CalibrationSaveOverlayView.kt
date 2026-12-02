@@ -12,20 +12,22 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.zerointerrupt.piano.model.KeyboardMode
 import kotlin.math.roundToInt
 
 /**
- * Focusable Material Design 3 overlay dialog allowing users to name & save a calibration profile
- * directly from the overlay (overwrite current profile or save as a brand-new named game profile).
+ * Focusable Material Design 3 overlay dialog allowing users to select keyboard mode (21/36),
+ * name & save a calibration profile directly from the overlay.
  */
 @SuppressLint("ViewConstructor")
 class CalibrationSaveOverlayView(
     context: Context,
     palette: OverlayMd3Palette,
     currentProfileName: String,
+    initialKeyboardMode: KeyboardMode,
     subtitle: String,
-    private val onSaveOverwrite: (name: String) -> Unit,
-    private val onSaveAsNew: (name: String) -> Unit,
+    private val onSaveOverwrite: (name: String, mode: KeyboardMode) -> Unit,
+    private val onSaveAsNew: (name: String, mode: KeyboardMode) -> Unit,
     private val onCancel: () -> Unit
 ) : FrameLayout(context) {
 
@@ -33,6 +35,7 @@ class CalibrationSaveOverlayView(
     private fun dp(v: Float): Int = (v * density).roundToInt()
 
     private val nameInput: EditText
+    private var selectedMode: KeyboardMode = initialKeyboardMode
 
     init {
         setBackgroundColor(Color.argb(130, 0, 0, 0))
@@ -62,13 +65,82 @@ class CalibrationSaveOverlayView(
             text = subtitle
             textSize = 12f
             setTextColor(palette.onSurfaceVariant)
-            setPadding(0, dp(4f), 0, dp(12f))
+            setPadding(0, dp(4f), 0, dp(10f))
         }
+
+        val rippleAlpha = if (palette.isDark) 84 else 68
+
+        // 21-key / 36-key segmented pill selector
+        val modeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12f)
+            }
+        }
+
+        lateinit var mode21Btn: TextView
+        lateinit var mode36Btn: TextView
+
+        fun styleModeButtons() {
+            val is21 = selectedMode == KeyboardMode.KEYS_21
+            mode21Btn.setTextColor(if (is21) palette.onPrimary else palette.onSecondaryContainer)
+            mode21Btn.background = OverlayMd3Palette.createRipplePill(
+                bgColor = if (is21) palette.primary else palette.secondaryContainer,
+                rippleColor = if (is21) palette.onPrimary else palette.onSecondaryContainer,
+                radiusPx = dp(999f).toFloat(),
+                rippleAlpha = rippleAlpha
+            )
+            mode36Btn.setTextColor(if (!is21) palette.onPrimary else palette.onSecondaryContainer)
+            mode36Btn.background = OverlayMd3Palette.createRipplePill(
+                bgColor = if (!is21) palette.primary else palette.secondaryContainer,
+                rippleColor = if (!is21) palette.onPrimary else palette.onSecondaryContainer,
+                radiusPx = dp(999f).toFloat(),
+                rippleAlpha = rippleAlpha
+            )
+        }
+
+        mode21Btn = TextView(context).apply {
+            text = "21 键"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            isClickable = true
+            setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(4f)
+            }
+            setOnClickListener {
+                selectedMode = KeyboardMode.KEYS_21
+                styleModeButtons()
+            }
+        }
+
+        mode36Btn = TextView(context).apply {
+            text = "36 键"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            isClickable = true
+            setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(4f)
+            }
+            setOnClickListener {
+                selectedMode = KeyboardMode.KEYS_36
+                styleModeButtons()
+            }
+        }
+        styleModeButtons()
+        modeRow.addView(mode21Btn)
+        modeRow.addView(mode36Btn)
 
         nameInput = EditText(context).apply {
             setText(currentProfileName)
             setSelection(text.length)
-            hint = "输入游戏/布局名称（如 原神、心动小镇）"
+            hint = "方案名称"
             textSize = 14.5f
             isSingleLine = true
             filters = arrayOf(InputFilter.LengthFilter(24))
@@ -96,8 +168,6 @@ class CalibrationSaveOverlayView(
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
-
-        val rippleAlpha = if (palette.isDark) 84 else 68
 
         val cancelBtn = TextView(context).apply {
             text = "取消"
@@ -142,7 +212,7 @@ class CalibrationSaveOverlayView(
             setOnClickListener {
                 hideIme()
                 val name = nameInput.text?.toString()?.trim().orEmpty().ifBlank { currentProfileName }
-                onSaveOverwrite(name)
+                onSaveOverwrite(name, selectedMode)
             }
         }
 
@@ -169,7 +239,7 @@ class CalibrationSaveOverlayView(
             setOnClickListener {
                 hideIme()
                 val name = nameInput.text?.toString()?.trim().orEmpty().ifBlank { currentProfileName }
-                onSaveAsNew(name)
+                onSaveAsNew(name, selectedMode)
             }
         }
 
@@ -179,6 +249,7 @@ class CalibrationSaveOverlayView(
 
         card.addView(titleTv)
         card.addView(subTv)
+        card.addView(modeRow)
         card.addView(nameInput)
         card.addView(btnRow)
 

@@ -39,15 +39,8 @@
     "file": "castle_in_the_sky.json",
     "file36": "castle_in_the_sky_36.json",
     "id": "castle_in_the_sky",
-    "title": "天空之城（钢琴完整编配）",
-    "diatonicPct": 80.8
-  },
-  {
-    "file": "always_with_me.json",
-    "file36": "always_with_me_36.json",
-    "id": "always_with_me",
-    "title": "永远同在（千与千寻）",
-    "diatonicPct": 100.0
+    "title": "天空之城（伴随着你）",
+    "diatonicPct": 96.1
   },
   {
     "file": "summer_kikujiro.json",
